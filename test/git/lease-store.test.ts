@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   beginLocalHandoff,
@@ -26,7 +27,7 @@ afterEach(() => {
 describe("git atomic lease store (.git/teleport-leases.json)", () => {
   // admits: boundary-io: exercises real O_EXCL lockfile contention and proves only one of two concurrent push mutations acquires handing_off
   test("serializes concurrent mutations with O_EXCL lockfile so only one push wins handing_off", async () => {
-    const gitDir = mkdtempSync("/private/var/folders/sh/lq9shzjd2t95dwn_fw5rylqr0000gn/T/opencode/tpt-lease-");
+    const gitDir = realpathSync(mkdtempSync(join(tmpdir(), "tpt-lease-")));
     tempDirs.push(gitDir);
 
     const attempt = (opToken: string) =>
@@ -51,7 +52,7 @@ describe("git atomic lease store (.git/teleport-leases.json)", () => {
 
   // admits: boundary-io: verifies stale lockfile cleanup and atomic persistence across read-back
   test("recovers stale lockfile and persists committed handed_off state atomically", async () => {
-    const gitDir = mkdtempSync("/private/var/folders/sh/lq9shzjd2t95dwn_fw5rylqr0000gn/T/opencode/tpt-lease-stale-");
+    const gitDir = realpathSync(mkdtempSync(join(tmpdir(), "tpt-lease-stale-")));
     tempDirs.push(gitDir);
 
     const staleLock = join(gitDir, "teleport-leases.lock");
