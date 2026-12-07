@@ -1,0 +1,13 @@
+id: no-console-in-non-cli
+valid:
+  - |
+    return { status: "ok", sessionId };
+  - |
+    throw new TeleportError("git_error", "Failed to capture bundle");
+invalid:
+  - |
+    console.log("captured", sha);
+  - |
+    console.error("failed", err);
+  - |
+    console.warn("retrying");

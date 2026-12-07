@@ -1,0 +1,11 @@
+title = "opencode-teleport gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic documentation examples and non-secret fixtures"
+paths = [
+  '''^docs/''',
+  '''^rule-tests/'''
+]

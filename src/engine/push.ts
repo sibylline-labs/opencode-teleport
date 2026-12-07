@@ -1,0 +1,140 @@
+import { hostname } from "node:os";
+import {
+  abortLocalHandoff,
+  beginLocalHandoff,
+  commitLocalHandoff,
+  generateLeaseId,
+  generateOpToken,
+  parseSessionId,
+  parseTeleportBundle,
+  TELEPORT_BUNDLE_VERSION,
+  type CommitSha,
+  type LeaseId,
+  type SessionId,
+  type TeleportLimits,
+} from "../core/index";
+import { captureWorkspace, inspectRepo, mutateSessionLease } from "../git/index";
+import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
+import { createTransport, type RemoteTarget, type TeleportTransport, type TransportKind } from "../transport/index";
+
+export interface TeleportPushOptions {
+  readonly sessionId: string;
+  readonly localDir: string;
+  readonly localServer: OpenCodeServerConfig;
+  readonly remote: RemoteTarget;
+  readonly force?: boolean;
+  readonly limits?: Partial<TeleportLimits>;
+  readonly localClient?: OpenCodeServerClient;
+  readonly transport?: TeleportTransport;
+}
+
+export interface TeleportPushResult {
+  readonly sessionId: SessionId;
+  readonly leaseId: LeaseId;
+  readonly branch: string;
+  readonly baseSha: CommitSha;
+  readonly headSha: CommitSha;
+  readonly remoteUrl: string;
+  readonly remoteDirectory: string;
+  readonly transport: TransportKind;
+  readonly attachCommand: readonly string[];
+}
+
+export async function teleportPush(options: TeleportPushOptions): Promise<TeleportPushResult> {
+  const sessionId = parseSessionId(options.sessionId);
+  const localInfo = await inspectRepo(options.localDir);
+  const opToken = generateOpToken();
+  const startedIso = new Date().toISOString();
+
+  // Step 1 (SM1/SM2): atomically mark lease handing_off under O_EXCL lock before I/O
+  await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
+    next: beginLocalHandoff(current, {
+      sessionId,
+      opToken,
+      nowIso: startedIso,
+      ...(options.force !== undefined ? { force: options.force } : {}),
+    }),
+    result: undefined,
+  }));
+
+  try {
+    const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
+    const transport = options.transport ?? createTransport(options.remote);
+
+    // Step 2: Quiesce local session so all in-flight inbox items drain before export
+    await localClient.quiesce(sessionId, localInfo.worktreeRoot);
+
+    // Step 3: Capture dirty git state & run fail-closed secret/binary/size checks BEFORE network transfer
+    const captured = await captureWorkspace({
+      cwd: localInfo.worktreeRoot,
+      ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    });
+
+    // Step 4: Export drained OpenCode V2 session transcript
+    const session = await localClient.exportSession(sessionId, localInfo.worktreeRoot);
+
+    const leaseId = generateLeaseId();
+    const fromHost = hostname();
+    const issuedAt = new Date().toISOString();
+
+    const bundle = parseTeleportBundle(
+      {
+        version: TELEPORT_BUNDLE_VERSION,
+        repo: captured.repo,
+        git_bundle: captured.git_bundle,
+        worktree_patch: captured.worktree_patch,
+        staged_patch: captured.staged_patch,
+        unstaged_patch: captured.unstaged_patch,
+        untracked_archive: captured.untracked_archive,
+        session,
+        lease: { lease_id: leaseId, from_host: fromHost, issued_at: issuedAt },
+      },
+      options.limits,
+    );
+
+    // Step 5: Push bundle to remote target (materialize + session import + remote_active lease)
+    const pushed = await transport.pushBundle(bundle, {
+      ...(options.force !== undefined ? { force: options.force } : {}),
+      ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    });
+
+    // Step 6 (SM1): Commit local handed_off lease ONLY after remote push succeeded
+    await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
+      next: commitLocalHandoff(current, {
+        sessionId,
+        opToken,
+        leaseId,
+        fromHost,
+        remote: {
+          url: pushed.remoteUrl,
+          directory: pushed.remoteDirectory,
+          transport: pushed.transport,
+          ...(options.remote.sshHost !== undefined ? { sshHost: options.remote.sshHost } : {}),
+        },
+        handoffHeadSha: captured.repo.head_sha,
+        handoffFingerprint: captured.fingerprint,
+        nowIso: new Date().toISOString(),
+      }),
+      result: undefined,
+    }));
+
+    return {
+      sessionId,
+      leaseId,
+      branch: captured.repo.branch,
+      baseSha: captured.repo.base_sha,
+      headSha: captured.repo.head_sha,
+      remoteUrl: pushed.remoteUrl,
+      remoteDirectory: pushed.remoteDirectory,
+      transport: pushed.transport,
+      attachCommand: pushed.attachCommand,
+    };
+  } catch (err) {
+    // SM3: Compensating revert so handing_off is never stranded on error
+    await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
+      next: abortLocalHandoff(current, { sessionId, opToken, nowIso: new Date().toISOString() }),
+      result: undefined,
+    }));
+    throw err;
+  }
+}
