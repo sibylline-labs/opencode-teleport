@@ -1,0 +1,82 @@
+# Repository Layout & Contributor Hygiene
+
+This document defines the directory structure, module decomposition rules, and automated hygiene checks for `@sibylline-labs/opencode-teleport`.
+
+## Directory Tree
+
+```text
+bin/
+  teleport.ts                 # CLI executable entrypoint
+src/
+  index.ts                    # Root barrel (default export = OpenCode V2 server plugin + core exports)
+  core/                       # Plane 1: Pure, runtime-agnostic types, security, archive, lease FSM, errors
+    index.ts
+    errors/
+      catalog.ts              # Closed TeleportErrorCode catalog + exit codes
+      teleport-error.ts       # TeleportError class (never embeds secret values)
+      index.ts
+    types/
+      ids.ts                  # Branded SessionId, LeaseId, CommitSha validators
+      bundle.ts               # teleport-bundle@1 types and cap constants
+      validation.ts           # unknown -> TeleportBundleV1 strict validator
+      index.ts
+    security/
+      patterns.ts             # Filename & content secret detection rules
+      entropy.ts              # Shannon entropy helper
+      scanner.ts              # Fail-closed secret scanner (never echoes secret values)
+      index.ts
+    archive/
+      ustar.ts                # Pure-TS POSIX ustar tar encoder/decoder
+      untracked.ts            # Gzipped untracked archive codec + binary/size guards
+      index.ts
+    lease/
+      state-machine.ts        # Single-writer lease transition funnel & invariants
+      index.ts
+  git/                        # Plane 2: Git execution, workspace capture/materialize, atomic lease store
+    index.ts
+    exec.ts                   # Argv-only Bun.spawn git runner
+    inspect.ts                # Repo inspection, base_sha resolution, workspace fingerprint
+    capture.ts                # Workspace -> bundle fields capture
+    materialize.ts            # Transactional bundle -> workspace restore with rollback
+    lease-store.ts            # O_EXCL lockfile + atomic temp-rename .git/teleport-leases.json store
+  opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client
+    index.ts
+    auth.ts                   # Origin-bound Basic auth header builder
+    client.ts                 # Quiesce (interrupt + wait), export, safe replace-import with rollback
+    cli-fallback.ts           # CLI export/import fallback & attach command builder
+  transport/                  # Plane 4: BYO remote server transports
+    index.ts
+    types.ts                  # TeleportTransport interface & RemoteTarget types
+    byo-local.ts              # Local/shared-FS + remote opencode serve transport
+    byo-rpc.ts                # HTTP/HTTPS/Tailscale OpenCode V2 Plugin RPC transport
+    byo-ssh.ts                # SSH + remote opencode serve transport
+  engine/                     # Plane 5: Transactional push, pull, status orchestrators
+    index.ts
+    push.ts
+    pull.ts
+    status.ts
+  plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC)
+    index.ts
+    rpc.ts                    # Exported via "./rpc" (Rpc.define contract)
+    commands.ts               # /teleport slash command parser & handler
+    server.ts                 # Plugin.define server setup (command, prompt hook, RPC)
+  cli/                        # Plane 7: Standalone teleport CLI
+    index.ts
+    args.ts                   # Subcommand & flag parser
+    config.ts                 # Target/env/config resolver
+    output.ts                 # Text & JSON output formatters
+    main.ts                   # CLI runner returning exact exit codes
+rules/ast-grep/               # Static architectural & security rules (severity: error)
+rule-tests/                   # Positive & negative ast-grep rule tests
+docs/                         # User & contributor documentation
+test/                         # Unit, hygiene, and live two-server E2E test suites
+```
+
+## Automated Invariants
+
+- **LOC ceiling**: every `.ts` file under `src/` must stay at or below **300 lines** (`test/hygiene/repo-layout.test.ts`).
+- **No flat feature monoliths**: `src/index.ts` is the only top-level file in `src/`.
+- **Plane isolation**: `src/core/` must never import from `src/git`, `src/opencode`, `src/transport`, `src/engine`, `src/plugin`, `src/cli`, or `child_process` (`no-cross-plane-core-imports`).
+- **No shell interpolation in git**: all git calls route through `src/git/exec.ts` argv arrays (`no-shell-interpolation-in-git`).
+- **No raw secrets in errors**: error details never carry secret-valued keys (`no-raw-secret-in-error`).
+- **Error catalog parity**: every `TeleportErrorCode` has a matching `## <code>` section in `docs/ERRORS.md`.

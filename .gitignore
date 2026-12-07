@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.claude/
+.scratch/
+data/scratch/
+*.tgz
+.DS_Store
+.env
+.env.*
+!.env.example
+.secret.env
+.dev-credentials

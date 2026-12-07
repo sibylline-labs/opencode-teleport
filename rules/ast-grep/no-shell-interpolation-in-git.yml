@@ -1,0 +1,17 @@
+id: no-shell-interpolation-in-git
+language: TypeScript
+severity: error
+message: >-
+  Never use shell interpolation (Bun.$, exec, execSync, or shell: true) in src/git/.
+  Route every git command through execGit(argv, opts) in src/git/exec.ts.
+files:
+  - "src/git/**/*.ts"
+rule:
+  any:
+    - pattern: Bun.$
+    - pattern: execSync($$$)
+    - pattern: exec($$$)
+    - all:
+        - kind: pair
+        - has: { field: key, regex: "^shell$" }
+        - has: { field: value, regex: "^true$" }

@@ -1,0 +1,27 @@
+id: no-cross-plane-core-imports
+valid:
+  - |
+    import { TeleportError } from "../errors/teleport-error";
+  - |
+    import type { SessionId } from "../types/ids";
+  - |
+    import { gzipSync, gunzipSync } from "node:zlib";
+  - |
+    import { randomUUID } from "node:crypto";
+  - |
+    export * from "./scanner";
+invalid:
+  - |
+    import { execGit } from "../../git/exec";
+  - |
+    import type { OpenCodeClient } from "../../opencode/client";
+  - |
+    export { createTransport } from "../../transport/index";
+  - |
+    import { spawn } from "node:child_process";
+  - |
+    import { execSync } from "child_process";
+  - |
+    const m = await import("../../git/capture");
+  - |
+    const c = require("../../engine/push");

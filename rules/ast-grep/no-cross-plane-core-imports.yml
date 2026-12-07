@@ -1,0 +1,24 @@
+id: no-cross-plane-core-imports
+language: TypeScript
+severity: error
+message: >-
+  src/core/ is runtime-agnostic and pure: never import from sibling planes
+  (git, opencode, transport, engine, plugin, cli) or child_process.
+files:
+  - "src/core/**/*.ts"
+utils:
+  specifier:
+    kind: string
+    any:
+      - inside: { kind: import_statement, field: source }
+      - inside: { kind: export_statement, field: source }
+      - inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            any:
+              - has: { field: function, kind: import }
+              - has: { field: function, regex: "^require$" }
+rule:
+  matches: specifier
+  regex: "^[\"']((\\.\\./)+?(git|opencode|transport|engine|plugin|cli)(/|[\"'])|(node:)?child_process[\"'])"

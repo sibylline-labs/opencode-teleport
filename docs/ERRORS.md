@@ -1,0 +1,93 @@
+# Error Catalog
+
+Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code from `TELEPORT_ERROR_CATALOG` (`src/core/errors/catalog.ts`), maps to a non-zero CLI exit code, and never includes raw secret values.
+
+## `invalid_arguments`
+- **Exit code**: `2`
+- **Cause**: Missing required CLI flag, unknown subcommand, or invalid flag value.
+- **Fix**: Run `teleport --help` and supply the required `--session`, `--remote`, or `--remote-dir` options.
+
+## `config_missing`
+- **Exit code**: `2`
+- **Cause**: Required remote server URL, server URL, or directory was not provided via flags, environment, or config.
+- **Fix**: Pass `--remote <url>` / `--server <url>` / `--remote-dir <path>` or set `TELEPORT_REMOTE_URL`, `OPENCODE_SERVER_URL`, and `TELEPORT_REMOTE_DIR`.
+
+## `invalid_bundle`
+- **Exit code**: `3`
+- **Cause**: Bundle JSON failed schema validation, carries an unsupported `version`, or violates cross-field invariants.
+- **Fix**: Ensure both endpoints run a compatible `teleport-bundle@1` version and re-export the bundle.
+
+## `secret_detected`
+- **Exit code**: `4`
+- **Cause**: Fail-closed secret scanner flagged one or more untracked files or dirty diff additions (e.g., `.env`, `.secret.env`, `.dev-credentials`, private keys, provider tokens, or high-entropy secrets).
+- **Fix**: Remove or `.gitignore` the flagged file(s) listed in `rejected.secrets` and retry. Secret values are intentionally omitted from output.
+
+## `binary_file_refused`
+- **Exit code**: `4`
+- **Cause**: An untracked non-ignored file contains NUL bytes (binary content) and cannot be bundled.
+- **Fix**: Add the binary artifact to `.gitignore` or commit it via git if intended to be tracked, then retry.
+
+## `size_limit_exceeded`
+- **Exit code**: `4`
+- **Cause**: The git bundle (> 25 MiB), worktree patch (> 10 MiB), untracked file (> 5 MiB), or total untracked archive (> 10 MiB) exceeded its size limit.
+- **Fix**: Push commits to your git remote first, clean/ignore large untracked files, or raise `--max-untracked-bytes` where appropriate.
+
+## `unsafe_archive_entry`
+- **Exit code**: `4`
+- **Cause**: An incoming `untracked_archive` contained an absolute path, `..` traversal segment, symlink, special file, or exceeded the uncompressed byte cap.
+- **Fix**: Reject the untrusted archive and regenerate the bundle from a clean workspace.
+
+## `lease_conflict`
+- **Exit code**: `5`
+- **Cause**: Attempted to push a session whose local lease is already `handed_off` to a remote host.
+- **Fix**: Run `teleport pull` to reclaim the session first, or pass `--force` if you intentionally want to supersede the remote copy.
+
+## `lease_in_flight`
+- **Exit code**: `5`
+- **Cause**: Another teleport operation currently holds an active `handing_off` lock for this session.
+- **Fix**: Wait for the in-flight operation to finish, or pass `--force` if a prior process terminated unexpectedly.
+
+## `lease_handed_off`
+- **Exit code**: `5`
+- **Cause**: Attempted to send a prompt or write to a locally vacated session whose active writer lease is held remotely.
+- **Fix**: Continue in the remote session (`teleport attach`) or run `teleport pull` to reclaim local ownership.
+
+## `lease_not_handed_off`
+- **Exit code**: `5`
+- **Cause**: Attempted to pull into a session whose local lease is `local_active` (not handed off).
+- **Fix**: Push the session first, or pass `--force` to overwrite the local workspace and session intentionally.
+
+## `workspace_diverged`
+- **Exit code**: `5`
+- **Cause**: Local working tree changed after the session was handed off, so pulling would overwrite unrecorded local edits.
+- **Fix**: Commit, stash, or discard local edits first, or pass `--force` to replace local state with the remote bundle.
+
+## `git_error`
+- **Exit code**: `6`
+- **Cause**: A git command failed (not a git repository, missing `base_sha`, or unbundle/fetch failure).
+- **Fix**: Verify the directory is a valid git repository sharing commit history with the target (`base_sha` present).
+
+## `patch_apply_failed`
+- **Exit code**: `6`
+- **Cause**: Applying `worktree_patch` / staged or unstaged patches failed cleanly; the worktree was rolled back to its pre-operation state.
+- **Fix**: Reconcile branch/commit state between local and remote repositories and retry.
+
+## `opencode_server_error`
+- **Exit code**: `7`
+- **Cause**: HTTP request or CLI call to an `opencode serve` instance failed (unreachable, unauthorized, or unexpected response).
+- **Fix**: Verify the server URL, `OPENCODE_SERVER_PASSWORD` / `--password`, and server health via `GET /api/info`.
+
+## `session_not_found`
+- **Exit code**: `7`
+- **Cause**: The specified `ses_...` session ID does not exist on the target `opencode serve` instance.
+- **Fix**: Check active session IDs with `opencode session list --server <url>` and pass an explicit `--session <ses_id>`.
+
+## `transport_error`
+- **Exit code**: `8`
+- **Cause**: Remote transport (`byo-rpc`, `byo-ssh`, or `byo-local`) failed to reach or execute on the remote host.
+- **Fix**: Verify remote URL/SSH connectivity, that `--remote-dir` exists, and (for `rpc`) that `@sibylline-labs/opencode-teleport` is loaded on the remote `opencode serve`.
+
+## `auth_origin_mismatch`
+- **Exit code**: `8`
+- **Cause**: Attempted to send credentials bound to one server origin to a different origin.
+- **Fix**: Configure separate credentials per server origin (`--password` for local, `--remote-password` for remote).

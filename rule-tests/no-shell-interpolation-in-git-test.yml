@@ -1,0 +1,19 @@
+id: no-shell-interpolation-in-git
+valid:
+  - |
+    const proc = Bun.spawn(["git", "status", "--porcelain"], { cwd, stdout: "pipe" });
+  - |
+    const result = await execGit(["diff", "--binary", "HEAD"], { cwd });
+invalid:
+  - |
+    await Bun.$`git status ${dir}`;
+  - |
+    const sh = Bun.$;
+  - |
+    execSync("git status");
+  - |
+    exec("git apply " + patchPath);
+  - |
+    spawn("git", ["status"], { shell: true });
+  - |
+    spawnSync("git", ["status"], { shell: true });

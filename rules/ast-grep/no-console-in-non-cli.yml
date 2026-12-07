@@ -1,0 +1,14 @@
+id: no-console-in-non-cli
+language: TypeScript
+severity: error
+message: >-
+  Non-CLI library planes must not write directly to console.*. Return structured values
+  or throw TeleportError and let src/cli/ own terminal output.
+files:
+  - "src/core/**/*.ts"
+  - "src/git/**/*.ts"
+  - "src/opencode/**/*.ts"
+  - "src/transport/**/*.ts"
+  - "src/engine/**/*.ts"
+rule:
+  pattern: console.$METHOD($$$)
