@@ -1,0 +1,18 @@
+export {
+  acceptRemoteLease,
+  abortLocalHandoff,
+  assertLocalCanPull,
+  assertLocalCanWrite,
+  beginLocalHandoff,
+  commitLocalHandoff,
+  createDefaultLocalLease,
+  createEmptyLeaseStore,
+  DEFAULT_IN_FLIGHT_TIMEOUT_MS,
+  LEASE_STORE_VERSION,
+  reclaimLocalLease,
+  releaseRemoteLease,
+  type LeaseRemoteRef,
+  type LeaseState,
+  type LeaseStoreDocument,
+  type SessionLeaseRecord,
+} from "./state-machine";
