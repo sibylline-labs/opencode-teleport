@@ -12,6 +12,12 @@ bun run lint
 bun test
 ```
 
+Run the isolated clean-room `npm pack` tarball + verbatim README CLI verification suite explicitly:
+
+```bash
+bun run test:clean-room
+```
+
 Run the live two-server `opencode serve` end-to-end suite explicitly (requires `opencode` on `PATH`):
 
 ```bash

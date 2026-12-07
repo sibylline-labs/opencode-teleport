@@ -1,28 +1,82 @@
 # @sibylline-labs/opencode-teleport
 
-Lossless bidirectional `local <-> remote` teleportation for live **OpenCode V2** sessions and dirty git workspaces. Works with any remote `opencode serve` instance over HTTP/HTTPS, Tailscale, or SSH — zero proprietary account required.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20Plugin%20%2B%20CLI-0ea5e9.svg)](https://opencode.ai)
 
-## What Gets Teleported (`teleport-bundle@1`)
+Lossless bidirectional `local <-> remote` teleportation for live **OpenCode V2** sessions and dirty git workspaces. Move any active session—unpushed commits, staged/unstaged edits, untracked files, and full conversation transcript—to any remote `opencode serve` over HTTP/HTTPS, Tailscale, or SSH, then pull everything back with a single-writer lease preventing split-brain drift. Zero proprietary account required.
 
-Every push or pull captures a strict-versioned, self-contained `teleport-bundle@1` envelope:
+<p align="center">
+  <img src="docs/assets/demo.svg" alt="OpenCode Teleport local to remote to local terminal demo" width="960" />
+</p>
 
-- **Unpushed git commits**: `git bundle` of `base_sha..HEAD` (bounded to 25 MiB; omitted when `base_sha === head_sha`).
-- **Dirty tracked edits**: unified diff (`git diff --binary HEAD`) plus exact staged and unstaged patches so `git status --porcelain` is restored identically.
-- **Untracked non-ignored files**: deterministic gzipped POSIX ustar archive (bounded to 10 MiB total; rejects binary files, symlinks, path traversal, and secret-scanner hits).
-- **Live OpenCode V2 transcript**: quiesces the session (`interrupt?resume=false` + `wait`) before exporting the full `{ info, messages }` transcript and re-importing with the exact `ses_...` ID preserved.
-- **Single-writer lease**: atomic `.git/teleport-leases.json` handoff prevents accidental split-brain writes on the vacated copy.
+<p align="center">
+  <sub>Animated SVG generated from a live scripted round-trip (<a href="docs/assets/demo.cast">asciinema v2 recording</a> · regenerate with <code>bun scripts/generate-demo.ts</code>).</sub>
+</p>
 
-## Quick Start
+## 60-Second Quick Start
 
-### Install
+### 1. Install
+
+Requires [Bun](https://bun.sh) `>= 1.2.0` and `git`.
 
 ```bash
-bun add @sibylline-labs/opencode-teleport
+# Standalone CLI (installs `teleport` and `opencode-teleport`)
+bun add -g @sibylline-labs/opencode-teleport
+
+# OpenCode V2 plugin (adds to your global OpenCode config)
+opencode plugin add @sibylline-labs/opencode-teleport
 ```
 
-### Enable as an OpenCode V2 Plugin
+### 2. Teleport `local -> remote -> local` (CLI)
 
-Add `@sibylline-labs/opencode-teleport` to `opencode.json`:
+Set your local and remote `opencode serve` endpoints (`OPENCODE_SERVER_PASSWORD` / `TELEPORT_REMOTE_PASSWORD` if Basic auth is enabled):
+
+```bash
+export SESSION_ID="ses_..."
+export LOCAL_SERVER="http://127.0.0.1:4096"
+export REMOTE_SERVER="https://devbox.ts.net:4096"
+export REMOTE_DIR="/workspace/my-app"
+export TELEPORT_TRANSPORT="rpc"   # rpc | ssh | local
+```
+
+Then run the round-trip (every command in this block is verified verbatim in CI against the packed npm tarball):
+
+<!-- readme-cli-quickstart:start -->
+```bash
+# 1. Verify the installed CLI binary
+teleport --version
+teleport --help
+
+# 2. Check local git state and session leases
+teleport status
+
+# 3. Push the live session + dirty git workspace to a remote opencode serve
+teleport push \
+  --session "$SESSION_ID" \
+  --server "$LOCAL_SERVER" \
+  --remote "$REMOTE_SERVER" \
+  --remote-dir "$REMOTE_DIR" \
+  --transport "$TELEPORT_TRANSPORT"
+
+# 4. Preview the OpenCode V2 attach command (omit --dry-run to attach interactively)
+teleport attach \
+  --remote "$REMOTE_SERVER" \
+  --session "$SESSION_ID" \
+  --remote-dir "$REMOTE_DIR" \
+  --dry-run
+
+# 5. Pull remote commits, dirty edits, and updated transcript back locally
+teleport pull \
+  --session "$SESSION_ID" \
+  --server "$LOCAL_SERVER"
+```
+<!-- readme-cli-quickstart:end -->
+
+> Tip: Add `--attach` to `teleport push` to jump straight into the remote TUI, or `--json` on any command for machine-readable output. You can also persist target defaults per repository in `.opencode-teleport.json`.
+
+### 3. Use Inside OpenCode V2 (`/teleport`)
+
+Add `@sibylline-labs/opencode-teleport` to `opencode.json` on both local and remote `opencode serve` instances for pure HTTP/Tailscale RPC transport:
 
 ```json
 {
@@ -31,8 +85,9 @@ Add `@sibylline-labs/opencode-teleport` to `opencode.json`:
     {
       "package": "@sibylline-labs/opencode-teleport",
       "options": {
-        "defaultRemoteUrl": "http://my-remote-box:4096",
-        "defaultRemoteDir": "/workspace/my-repo",
+        "localServerUrl": "http://127.0.0.1:4096",
+        "defaultRemoteUrl": "https://devbox.ts.net:4096",
+        "defaultRemoteDir": "/workspace/my-app",
         "defaultTransport": "rpc"
       }
     }
@@ -40,58 +95,46 @@ Add `@sibylline-labs/opencode-teleport` to `opencode.json`:
 }
 ```
 
-Inside any OpenCode V2 session, run:
+Inside any OpenCode V2 session:
 
-- `/teleport push --remote http://my-remote-box:4096 --remote-dir /workspace/my-repo` (alias: `/teleport cloud`)
+- `/teleport push --remote https://devbox.ts.net:4096 --remote-dir /workspace/my-app` (alias: `/teleport cloud`)
 - `/teleport pull` (alias: `/teleport local`)
 - `/teleport status`
 
-While a session's lease is `handed_off`, the plugin refuses local prompt admission to prevent split-brain divergence until you pull the session back or override explicitly.
+While a session's lease is `handed_off`, the plugin refuses local prompt admission to prevent accidental split-brain divergence until you pull the session back or pass `--force`.
 
-### Standalone CLI
-
-```bash
-# Push a live session + dirty git workspace to a remote opencode serve
-teleport push \
-  --session ses_... \
-  --server http://127.0.0.1:4096 \
-  --remote http://remote-box:4096 \
-  --remote-dir /workspace/repo \
-  --attach
-
-# Check local lease & workspace status
-teleport status
-
-# Pull remote commits, dirty edits, and updated session transcript back locally
-teleport pull \
-  --session ses_... \
-  --server http://127.0.0.1:4096
-
-# Attach directly to a remote session via OpenCode V2
-teleport attach --remote http://remote-box:4096 --session ses_... --remote-dir /workspace/repo
-```
-
-### Transport Modes
+## Transport Modes
 
 | Mode | Flag | When to Use |
 |---|---|---|
-| `rpc` | `--transport rpc` | Remote `opencode serve` runs `@sibylline-labs/opencode-teleport`; transfers over pure HTTP/HTTPS/Tailscale via `/api/rpc/opencode-teleport/*` |
-| `ssh` | `--ssh user@host` | Stock remote `opencode serve` without the plugin installed; materializes workspace over SSH and transfers session over OpenCode HTTP API |
+| `rpc` | `--transport rpc` | Remote `opencode serve` loads `@sibylline-labs/opencode-teleport`; transfers workspace + session over HTTP/HTTPS/Tailscale via `/api/rpc/opencode-teleport/*` |
+| `ssh` | `--ssh user@host` | Stock remote `opencode serve` without the plugin installed; materializes git workspace over SSH and transfers session over OpenCode HTTP API |
 | `local` | `--transport local` | Second `opencode serve` on the same machine or shared filesystem |
+
+## What Gets Teleported (`teleport-bundle@1`)
+
+Every push or pull builds a strict-versioned, self-contained `teleport-bundle@1` envelope:
+
+- **Unpushed git commits**: `git bundle` of `base_sha..HEAD` (capped at 25 MiB; omitted when `base_sha === head_sha`).
+- **Dirty tracked edits**: unified diff (`git diff --binary HEAD`) plus exact staged and unstaged patches so `git status --porcelain` is restored identically.
+- **Untracked non-ignored files**: deterministic gzipped POSIX ustar archive (capped at 10 MiB total; rejects binary files, symlinks, path traversal, and secret-scanner hits).
+- **Live OpenCode V2 transcript**: quiesces the session (`interrupt?resume=false` + `wait`) before exporting `{ info, messages }` and re-importing with the exact `ses_...` ID preserved.
+- **Single-writer lease**: atomic `.git/teleport-leases.json` handoff (`local_active -> handing_off -> handed_off -> local_active`) guards against split-brain edits.
 
 ## Security Guardrails
 
-- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before anything leaves the machine — and never prints raw secret values in errors or logs.
-- **Strict size & archive caps**: enforces 25 MiB git bundle cap, 10 MiB untracked archive cap, binary file refusal, and ustar path-traversal/symlink refusal.
-- **Host-bound credentials**: Basic auth headers are strictly bound to their configured server origin and never forwarded across hosts.
-- **Transactional rollback**: failed patch apply or session re-import restores the pre-operation git worktree and session backup automatically.
+- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before anything leaves your machine—never printing raw secret values in errors or logs.
+- **Strict size & archive caps**: enforces 25 MiB git bundle cap, 10 MiB untracked archive cap, 5 MiB per-file cap, binary NUL refusal, and ustar traversal/symlink refusal.
+- **Host-bound credentials**: Basic auth headers are bound strictly to their configured origin and never forwarded across hosts.
+- **Transactional rollback**: failed patch apply or session re-import restores the pre-operation git worktree and prior session backup automatically.
 
 ## Documentation
 
 - [Documentation Index](docs/README.md)
-- [Architecture & Protocol](docs/ARCHITECTURE.md)
+- [Architecture & Protocol (`teleport-bundle@1`)](docs/ARCHITECTURE.md)
 - [Error Catalog & Remediation](docs/ERRORS.md)
 - [Repository Layout & Hygiene](docs/dev/LAYOUT.md)
+- [Ecosystem Submission Pack](docs/ECOSYSTEM-SUBMISSIONS.md)
 
 ## License
 

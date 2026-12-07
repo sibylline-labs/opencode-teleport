@@ -1,0 +1,208 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="590" viewBox="0 0 960 590" role="img" aria-label="OpenCode Teleport local to remote to local terminal demo">
+  <title>opencode-teleport: local -&gt; remote -&gt; local demo</title>
+  <style>
+    .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+    .bar { fill: #161b22; }
+    .title { font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #8b949e; }
+    .badge-bg { fill: #1f2937; stroke: #30363d; stroke-width: 1; }
+    .badge-txt { font: 500 11px 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; fill: #79c0ff; }
+    .row { font: 400 12.5px 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; }
+    .c-prompt { fill: #3fb950; font-weight: 700; }
+    .c-cmd { fill: #f0f6fc; font-weight: 600; }
+    .c-flag { fill: #79c0ff; }
+    .c-val { fill: #a5d6ff; }
+    .c-ok { fill: #3fb950; }
+    .c-warn { fill: #d29922; }
+    .c-muted { fill: #8b949e; }
+    .c-plain { fill: #c9d1d9; }
+@keyframes reveal-0 {
+  0%, 2.50% { opacity: 0; }
+  3.70%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-0 { animation: reveal-0 16s linear infinite; }
+@keyframes reveal-1 {
+  0%, 5.63% { opacity: 0; }
+  6.83%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-1 { animation: reveal-1 16s linear infinite; }
+@keyframes reveal-2 {
+  0%, 6.56% { opacity: 0; }
+  7.76%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-2 { animation: reveal-2 16s linear infinite; }
+@keyframes reveal-3 {
+  0%, 7.50% { opacity: 0; }
+  8.70%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-3 { animation: reveal-3 16s linear infinite; }
+@keyframes reveal-4 {
+  0%, 11.56% { opacity: 0; }
+  12.76%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-4 { animation: reveal-4 16s linear infinite; }
+@keyframes reveal-5 {
+  0%, 14.69% { opacity: 0; }
+  15.89%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-5 { animation: reveal-5 16s linear infinite; }
+@keyframes reveal-6 {
+  0%, 15.62% { opacity: 0; }
+  16.82%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-6 { animation: reveal-6 16s linear infinite; }
+@keyframes reveal-7 {
+  0%, 16.56% { opacity: 0; }
+  17.76%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-7 { animation: reveal-7 16s linear infinite; }
+@keyframes reveal-8 {
+  0%, 17.50% { opacity: 0; }
+  18.70%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-8 { animation: reveal-8 16s linear infinite; }
+@keyframes reveal-9 {
+  0%, 22.81% { opacity: 0; }
+  24.01%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-9 { animation: reveal-9 16s linear infinite; }
+@keyframes reveal-10 {
+  0%, 27.81% { opacity: 0; }
+  29.01%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-10 { animation: reveal-10 16s linear infinite; }
+@keyframes reveal-11 {
+  0%, 28.94% { opacity: 0; }
+  30.14%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-11 { animation: reveal-11 16s linear infinite; }
+@keyframes reveal-12 {
+  0%, 30.06% { opacity: 0; }
+  31.26%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-12 { animation: reveal-12 16s linear infinite; }
+@keyframes reveal-13 {
+  0%, 31.19% { opacity: 0; }
+  32.39%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-13 { animation: reveal-13 16s linear infinite; }
+@keyframes reveal-14 {
+  0%, 32.31% { opacity: 0; }
+  33.51%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-14 { animation: reveal-14 16s linear infinite; }
+@keyframes reveal-15 {
+  0%, 39.69% { opacity: 0; }
+  40.89%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-15 { animation: reveal-15 16s linear infinite; }
+@keyframes reveal-16 {
+  0%, 45.94% { opacity: 0; }
+  47.14%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-16 { animation: reveal-16 16s linear infinite; }
+@keyframes reveal-17 {
+  0%, 50.94% { opacity: 0; }
+  52.14%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-17 { animation: reveal-17 16s linear infinite; }
+@keyframes reveal-18 {
+  0%, 52.06% { opacity: 0; }
+  53.26%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-18 { animation: reveal-18 16s linear infinite; }
+@keyframes reveal-19 {
+  0%, 53.19% { opacity: 0; }
+  54.39%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-19 { animation: reveal-19 16s linear infinite; }
+@keyframes reveal-20 {
+  0%, 54.31% { opacity: 0; }
+  55.51%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-20 { animation: reveal-20 16s linear infinite; }
+@keyframes reveal-21 {
+  0%, 59.19% { opacity: 0; }
+  60.39%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-21 { animation: reveal-21 16s linear infinite; }
+@keyframes reveal-22 {
+  0%, 61.69% { opacity: 0; }
+  62.89%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-22 { animation: reveal-22 16s linear infinite; }
+@keyframes reveal-23 {
+  0%, 62.62% { opacity: 0; }
+  63.82%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-23 { animation: reveal-23 16s linear infinite; }
+@keyframes reveal-24 {
+  0%, 63.56% { opacity: 0; }
+  64.76%, 96% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.l-24 { animation: reveal-24 16s linear infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .row { animation: none !important; opacity: 1 !important; }
+    }
+  </style>
+  <rect x="0.5" y="0.5" width="959" height="589" rx="12" class="bg"/>
+  <path d="M1 12C1 5.925 5.925 1 12 1H948C954.075 1 959 5.925 959 12V36H1V12Z" class="bar"/>
+  <line x1="1" y1="36" x2="959" y2="36" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="18.5" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="18.5" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="18.5" r="5.5" fill="#27c93f"/>
+  <text x="480" y="22.5" text-anchor="middle" class="title">opencode-teleport — local ↔ remote round-trip</text>
+  <rect x="814" y="8" width="130" height="20" rx="10" class="badge-bg"/>
+  <text x="879" y="22" text-anchor="middle" class="badge-txt">teleport-bundle@1</text>
+  <g>
+    <text x="24" y="62" class="row l-0" xml:space="preserve"><tspan class="c-prompt">$ </tspan><tspan class="c-cmd">git status -s</tspan></text>
+    <text x="24" y="82" class="row l-1" xml:space="preserve"><tspan class="c-warn"> M </tspan><tspan class="c-plain">README.md</tspan></text>
+    <text x="24" y="102" class="row l-2" xml:space="preserve"><tspan class="c-warn">M  </tspan><tspan class="c-plain">src/auth.ts</tspan></text>
+    <text x="24" y="122" class="row l-3" xml:space="preserve"><tspan class="c-warn">?? </tspan><tspan class="c-plain">notes/todo.md</tspan></text>
+    <text x="24" y="142" class="row l-4" xml:space="preserve"><tspan class="c-prompt">$ </tspan><tspan class="c-cmd">teleport status</tspan></text>
+    <text x="24" y="162" class="row l-5" xml:space="preserve"><tspan class="c-muted">Workspace:</tspan><tspan class="c-val"> ~/src/my-app</tspan></text>
+    <text x="24" y="182" class="row l-6" xml:space="preserve"><tspan class="c-muted">  branch:</tspan><tspan class="c-val">  feat/oauth-refresh (a4c81e2f)</tspan></text>
+    <text x="24" y="202" class="row l-7" xml:space="preserve"><tspan class="c-muted">  dirty:</tspan><tspan class="c-val">   3 path(s)</tspan></text>
+    <text x="24" y="222" class="row l-8" xml:space="preserve"><tspan class="c-muted">  leases:</tspan><tspan class="c-val">  none</tspan></text>
+    <text x="24" y="242" class="row l-9" xml:space="preserve"><tspan class="c-prompt">$ </tspan><tspan class="c-cmd">teleport push </tspan><tspan class="c-flag">--session </tspan><tspan class="c-val">ses_01j9x7k4m2p8q3r5s6t7u8v9w0 </tspan><tspan class="c-flag">--remote </tspan><tspan class="c-val">https://devbox.ts.net:4096</tspan></text>
+    <text x="24" y="262" class="row l-10" xml:space="preserve"><tspan class="c-ok">Teleported session ses_01j9x7k4m2p8q3r5s6t7u8v9w0 -&gt; https://devbox.ts.net:4096</tspan></text>
+    <text x="24" y="282" class="row l-11" xml:space="preserve"><tspan class="c-muted">  branch:</tspan><tspan class="c-val">    feat/oauth-refresh (a4c81e2f)</tspan></text>
+    <text x="24" y="302" class="row l-12" xml:space="preserve"><tspan class="c-plain">  lease:     tpt_7a4e1c90b2f64810a3d5e9c1b4f2081a </tspan><tspan class="c-warn">(local lease = handed_off)</tspan></text>
+    <text x="24" y="322" class="row l-13" xml:space="preserve"><tspan class="c-muted">  transport:</tspan><tspan class="c-val"> rpc</tspan></text>
+    <text x="24" y="342" class="row l-14" xml:space="preserve"><tspan class="c-muted">  attach:</tspan><tspan class="c-val">    opencode --server https://devbox.ts.net:4096 --session ses_01j9x7k4m2p8q3r5s6t7u8v9w0 /workspace/my-app</tspan></text>
+    <text x="24" y="362" class="row l-15" xml:space="preserve"><tspan class="c-muted"># ... remote devbox runs tests, commits src/jitter.ts &amp; appends 2 turns ...</tspan></text>
+    <text x="24" y="382" class="row l-16" xml:space="preserve"><tspan class="c-prompt">$ </tspan><tspan class="c-cmd">teleport pull </tspan><tspan class="c-flag">--session </tspan><tspan class="c-val">ses_01j9x7k4m2p8q3r5s6t7u8v9w0</tspan></text>
+    <text x="24" y="402" class="row l-17" xml:space="preserve"><tspan class="c-ok">Pulled session ses_01j9x7k4m2p8q3r5s6t7u8v9w0 back locally</tspan></text>
+    <text x="24" y="422" class="row l-18" xml:space="preserve"><tspan class="c-muted">  branch:</tspan><tspan class="c-val">   feat/oauth-refresh (f9d32b7c)</tspan></text>
+    <text x="24" y="442" class="row l-19" xml:space="preserve"><tspan class="c-plain">  lease:    tpt_9c1f4a20d8e34672b5a9c0e4d7f1392b </tspan><tspan class="c-ok">(local lease = local_active)</tspan></text>
+    <text x="24" y="462" class="row l-20" xml:space="preserve"><tspan class="c-muted">  messages:</tspan><tspan class="c-val"> 6</tspan></text>
+    <text x="24" y="482" class="row l-21" xml:space="preserve"><tspan class="c-prompt">$ </tspan><tspan class="c-cmd">git status -s</tspan></text>
+    <text x="24" y="502" class="row l-22" xml:space="preserve"><tspan class="c-warn"> M </tspan><tspan class="c-plain">README.md</tspan></text>
+    <text x="24" y="522" class="row l-23" xml:space="preserve"><tspan class="c-warn">M  </tspan><tspan class="c-plain">src/auth.ts</tspan></text>
+    <text x="24" y="542" class="row l-24" xml:space="preserve"><tspan class="c-warn">?? </tspan><tspan class="c-plain">notes/remote-review.md</tspan></text>
+  </g>
+</svg>

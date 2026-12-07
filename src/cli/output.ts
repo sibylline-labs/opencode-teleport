@@ -1,7 +1,18 @@
+import { readFileSync } from "node:fs";
 import { toSafeErrorSummary } from "../core/index";
 import type { TeleportPullResult, TeleportPushResult, TeleportStatusResult } from "../engine/index";
 
-export const CLI_VERSION = "0.1.0";
+function loadPackageVersion(): string {
+  const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    const version = (parsed as Record<string, unknown>)["version"];
+    if (typeof version === "string" && version.length > 0) return version;
+  }
+  return "0.0.0";
+}
+
+export const CLI_VERSION = loadPackageVersion();
 
 export const CLI_HELP_TEXT = `teleport (v${CLI_VERSION}) — Lossless OpenCode V2 session & workspace teleportation
 

@@ -32,7 +32,12 @@ describe("repository layout and contributor hygiene", () => {
       "docs/README.md",
       "docs/ARCHITECTURE.md",
       "docs/ERRORS.md",
+      "docs/ECOSYSTEM-SUBMISSIONS.md",
+      "docs/assets/demo.svg",
+      "docs/assets/demo.cast",
       "docs/dev/LAYOUT.md",
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
     ];
     for (const rel of required) {
       expect(existsSync(join(REPO_ROOT, rel))).toBe(true);
@@ -72,11 +77,17 @@ describe("repository layout and contributor hygiene", () => {
     expect(missing).toEqual([]);
   });
 
-  // admits: boundary-io: guards public MIT repo files against accidental internal tracker keys across source, docs, and workflows
+  // admits: boundary-io: guards public MIT repo files against accidental internal tracker keys across source, docs, scripts, and workflows
   test("public repository contains no internal tracker keys in tracked source or docs", () => {
     const trackerRe = /\b(?:SKW|ENG|HYP|OPS|SUM)-\d+\b/;
-    const dirsToCheck = ["src", "bin", "docs", "rules", "rule-tests", "test"];
-    const rootFiles = ["README.md", "CLAUDE.md", "package.json", ".github/workflows/ci.yml"];
+    const dirsToCheck = ["src", "bin", "docs", "rules", "rule-tests", "scripts", "test"];
+    const rootFiles = [
+      "README.md",
+      "CLAUDE.md",
+      "package.json",
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
+    ];
     const hits: string[] = [];
 
     const checkFile = (full: string) => {
@@ -102,5 +113,24 @@ describe("repository layout and contributor hygiene", () => {
       }
     }
     expect(hits).toEqual([]);
+  });
+
+  // admits: boundary-io: enforces OIDC trusted publishing without long-lived npm tokens in .github/workflows/release.yml
+  test("release workflow uses OIDC trusted publishing with --ignore-scripts and zero npm tokens", () => {
+    const releaseYml = readFileSync(join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
+    const parsed = Bun.YAML.parse(releaseYml) as {
+      jobs?: {
+        npm?: {
+          permissions?: Record<string, string>;
+          steps?: Array<{ with?: Record<string, unknown>; run?: string }>;
+        };
+      };
+    };
+    expect(parsed.jobs?.npm?.permissions?.["id-token"]).toBe("write");
+    const npmSteps = parsed.jobs?.npm?.steps ?? [];
+    expect(npmSteps.some((s) => s.with !== undefined && "registry-url" in s.with)).toBe(false);
+    expect(npmSteps.some((s) => (s.run ?? "").includes("npm publish --access public --ignore-scripts"))).toBe(true);
+    expect(releaseYml).not.toContain("NPM_TOKEN");
+    expect(releaseYml).not.toContain("NODE_AUTH_TOKEN");
   });
 });
