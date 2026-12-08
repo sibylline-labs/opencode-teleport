@@ -135,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          npm version "$version" --no-git-tag-version --ignore-scripts
+          npm pkg set version="$version" --ignore-scripts
           got=$(bun ./bin/teleport.ts --version)
           if [[ "$got" != "$version" ]]; then
             echo "::error title=Wrong CLI version::expected '$version', got '$got'"
@@ -244,7 +244,7 @@ jobs:
       - name: Stamp the version and dry-run publish
         run: |
           set -euo pipefail
-          npm version "${TAG#v}" --no-git-tag-version --ignore-scripts
+          npm pkg set version="${TAG#v}" --ignore-scripts
           if [[ "$PRERELEASE" == true ]]; then dist=next; else dist=latest; fi
           npm publish --dry-run --ignore-scripts --tag "$dist"
 
