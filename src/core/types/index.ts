@@ -1,14 +1,18 @@
 export {
   generateLeaseId,
   generateOpToken,
+  isRunId,
   parseCommitSha,
   parseLeaseId,
+  parseRunId,
   parseSessionId,
   type CommitSha,
   type LeaseId,
+  type RunId,
   type SessionId,
 } from "./ids";
 export {
+  DEFAULT_CLOUD_BODY_MAX_BYTES,
   DEFAULT_MAX_GIT_BUNDLE_BYTES,
   DEFAULT_MAX_PATCH_BYTES,
   DEFAULT_MAX_UNTRACKED_FILE_BYTES,

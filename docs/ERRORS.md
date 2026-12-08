@@ -90,4 +90,24 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 ## `auth_origin_mismatch`
 - **Exit code**: `8`
 - **Cause**: Attempted to send credentials bound to one server origin to a different origin.
-- **Fix**: Configure separate credentials per server origin (`--password` for local, `--remote-password` for remote).
+- **Fix**: Configure separate credentials per server origin (`--password` for local, `--remote-password` for remote, or sign in per cloud URL with `teleport login --url <url>`).
+
+## `auth_required`
+- **Exit code**: `2`
+- **Cause**: No valid Sibylline Cloud credential is configured for the target API host, the saved credential has expired or has unsafe file permissions, or the server returned `401 invalid_token`.
+- **Fix**: Run `teleport login` (or set `TELEPORT_CLOUD_TOKEN` for the matching host), or fix permissions with `chmod 600 ~/.config/opencode-teleport/credentials.json`.
+
+## `auth_failed`
+- **Exit code**: `8`
+- **Cause**: Device login was denied or expired, or the cloud API rejected authorization (`403 human_required`, `403 feature_disabled`, or `403 not_run_owner`).
+- **Fix**: Re-run `teleport login` with a human member account (service tokens cannot teleport sessions) that owns the target run or holds admin access.
+
+## `entitlement_required`
+- **Exit code**: `4`
+- **Cause**: The organization's cloud entitlement has lapsed or is not active (`402 entitlement_lapsed`).
+- **Fix**: Restore billing or enable Demeter in the Sibylline portal before pushing new cloud sessions. Existing runs can still be exported via `teleport pull <run_id>`.
+
+## `cloud_run_failed`
+- **Exit code**: `8`
+- **Cause**: A cloud teleport run failed, was cancelled, timed out while waiting for readiness, could not be found (`404 run_not_found`), was no longer active (`409 run_not_active`), or failed workspace capture (`409 export_failed`).
+- **Fix**: Inspect the run status in the Sibylline portal; on `export_failed`, the cloud run remains active and you can retry `teleport pull <run_id>`.

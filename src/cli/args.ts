@@ -1,7 +1,10 @@
-import { TeleportError } from "../core/index";
+import { isRunId, TeleportError } from "../core/index";
 import type { TransportKind } from "../transport/index";
 
 export type CliCommand =
+  | "login"
+  | "logout"
+  | "whoami"
   | "push"
   | "pull"
   | "attach"
@@ -13,18 +16,24 @@ export type CliCommand =
 
 export interface ParsedCliArgs {
   readonly command: CliCommand;
+  readonly invokedAs?: "cloud" | "local";
   readonly sessionId?: string;
+  readonly runId?: string;
   readonly localDir?: string;
   readonly serverUrl?: string;
   readonly password?: string;
   readonly remoteUrl?: string;
   readonly remotePassword?: string;
   readonly remoteDir?: string;
+  readonly cloudUrl?: string;
+  readonly deviceName?: string;
   readonly sshHost?: string;
   readonly transport?: TransportKind;
   readonly baseSha?: string;
   readonly maxUntrackedBytes?: number;
   readonly attach: boolean;
+  readonly noAttach: boolean;
+  readonly noBrowser: boolean;
   readonly force: boolean;
   readonly dryRun: boolean;
   readonly json: boolean;
@@ -38,39 +47,49 @@ function readFlagValue(argv: readonly string[], idx: number, flag: string): stri
   return val;
 }
 
-function parseCommand(raw: string | undefined): CliCommand {
-  if (raw === undefined || raw === "-h" || raw === "--help" || raw === "help") return "help";
-  if (raw === "-v" || raw === "--version" || raw === "version") return "version";
-  if (raw === "push" || raw === "cloud") return "push";
-  if (raw === "pull" || raw === "local") return "pull";
-  if (raw === "attach") return "attach";
-  if (raw === "status") return "status";
-  if (raw === "_remote-receive") return "_remote-receive";
-  if (raw === "_remote-export") return "_remote-export";
+function parseCommand(raw: string | undefined): { readonly command: CliCommand; readonly invokedAs?: "cloud" | "local" } {
+  if (raw === undefined || raw === "-h" || raw === "--help" || raw === "help") return { command: "help" };
+  if (raw === "-v" || raw === "--version" || raw === "version") return { command: "version" };
+  if (raw === "login") return { command: "login" };
+  if (raw === "logout") return { command: "logout" };
+  if (raw === "whoami") return { command: "whoami" };
+  if (raw === "push") return { command: "push" };
+  if (raw === "cloud") return { command: "push", invokedAs: "cloud" };
+  if (raw === "pull") return { command: "pull" };
+  if (raw === "local") return { command: "pull", invokedAs: "local" };
+  if (raw === "attach") return { command: "attach" };
+  if (raw === "status") return { command: "status" };
+  if (raw === "_remote-receive") return { command: "_remote-receive" };
+  if (raw === "_remote-export") return { command: "_remote-export" };
   throw new TeleportError(
     "invalid_arguments",
-    `Unknown command '${raw}'. Expected one of: push, pull, cloud, local, attach, status.`,
+    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, status.`,
   );
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
-  const command = parseCommand(argv[0]);
+  const { command, invokedAs } = parseCommand(argv[0]);
   if (command === "help" || command === "version") {
-    return { command, attach: false, force: false, dryRun: false, json: false };
+    return { command, attach: false, noAttach: false, noBrowser: false, force: false, dryRun: false, json: false };
   }
 
   let sessionId: string | undefined;
+  let runId: string | undefined;
   let localDir: string | undefined;
   let serverUrl: string | undefined;
   let password: string | undefined;
   let remoteUrl: string | undefined;
   let remotePassword: string | undefined;
   let remoteDir: string | undefined;
+  let cloudUrl: string | undefined;
+  let deviceName: string | undefined;
   let sshHost: string | undefined;
   let transport: TransportKind | undefined;
   let baseSha: string | undefined;
   let maxUntrackedBytes: number | undefined;
   let attach = false;
+  let noAttach = false;
+  let noBrowser = false;
   let force = false;
   let dryRun = false;
   let json = false;
@@ -78,12 +97,15 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "-h" || arg === "--help") {
-      return { command: "help", attach: false, force: false, dryRun: false, json: false };
+      return { command: "help", attach: false, noAttach: false, noBrowser: false, force: false, dryRun: false, json: false };
     }
     switch (arg) {
       case "--session":
       case "-s":
         sessionId = readFlagValue(argv, i++, arg);
+        break;
+      case "--run":
+        runId = readFlagValue(argv, i++, arg);
         break;
       case "--dir":
       case "-d":
@@ -104,13 +126,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case "--remote-dir":
         remoteDir = readFlagValue(argv, i++, arg);
         break;
+      case "--url":
+      case "--cloud-url":
+        cloudUrl = readFlagValue(argv, i++, arg);
+        break;
+      case "--device":
+        deviceName = readFlagValue(argv, i++, arg);
+        break;
       case "--ssh":
         sshHost = readFlagValue(argv, i++, arg);
         break;
       case "--transport": {
         const val = readFlagValue(argv, i++, arg);
-        if (val !== "local" && val !== "rpc" && val !== "ssh") {
-          throw new TeleportError("invalid_arguments", `Invalid --transport '${val}'. Expected: local, rpc, or ssh.`);
+        if (val !== "local" && val !== "rpc" && val !== "ssh" && val !== "cloud") {
+          throw new TeleportError("invalid_arguments", `Invalid --transport '${val}'. Expected: cloud, local, rpc, or ssh.`);
         }
         transport = val;
         break;
@@ -130,6 +159,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case "--attach":
         attach = true;
         break;
+      case "--no-attach":
+        noAttach = true;
+        break;
+      case "--no-browser":
+        noBrowser = true;
+        break;
       case "--force":
         force = true;
         break;
@@ -140,23 +175,33 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         json = true;
         break;
       default:
+        if (command === "pull" && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
+          runId = arg;
+          break;
+        }
         throw new TeleportError("invalid_arguments", `Unknown flag or positional argument: '${arg}'.`);
     }
   }
 
   return {
     command,
+    ...(invokedAs !== undefined ? { invokedAs } : {}),
     attach,
+    noAttach,
+    noBrowser,
     force,
     dryRun,
     json,
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(runId !== undefined ? { runId } : {}),
     ...(localDir !== undefined ? { localDir } : {}),
     ...(serverUrl !== undefined ? { serverUrl } : {}),
     ...(password !== undefined ? { password } : {}),
     ...(remoteUrl !== undefined ? { remoteUrl } : {}),
     ...(remotePassword !== undefined ? { remotePassword } : {}),
     ...(remoteDir !== undefined ? { remoteDir } : {}),
+    ...(cloudUrl !== undefined ? { cloudUrl } : {}),
+    ...(deviceName !== undefined ? { deviceName } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
     ...(baseSha !== undefined ? { baseSha } : {}),

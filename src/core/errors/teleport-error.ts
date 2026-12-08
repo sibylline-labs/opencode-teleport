@@ -23,6 +23,7 @@ export interface TeleportRejectedReport {
 export interface TeleportErrorDetails {
   readonly sessionId?: string;
   readonly leaseId?: string;
+  readonly runId?: string;
   readonly remoteUrl?: string;
   readonly statusCode?: number;
   readonly path?: string;

@@ -35,15 +35,21 @@ export interface MaterializedWorkspace {
 interface RollbackSnapshot {
   readonly branch: string;
   readonly headSha: CommitSha;
-  readonly stagedPatch: string;
-  readonly unstagedPatch: string;
+  readonly stagedPatchBytes: Uint8Array;
+  readonly unstagedPatchBytes: Uint8Array;
   readonly untracked: readonly TarEntry[];
 }
 
 async function captureRollbackSnapshot(worktreeRoot: string): Promise<RollbackSnapshot> {
   const info = await inspectRepo(worktreeRoot);
-  const staged = (await execGit(["diff", "--cached", "--binary", "HEAD"], { cwd: worktreeRoot })).stdout;
-  const unstaged = (await execGit(["diff", "--binary"], { cwd: worktreeRoot })).stdout;
+  const stagedPatchBytes = (
+    await execGit(["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD"], {
+      cwd: worktreeRoot,
+    })
+  ).stdoutBytes;
+  const unstagedPatchBytes = (
+    await execGit(["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"], { cwd: worktreeRoot })
+  ).stdoutBytes;
   const untrackedPaths = await listUntrackedPaths(worktreeRoot);
   const untracked: TarEntry[] = [];
   for (const relPath of untrackedPaths) {
@@ -57,7 +63,7 @@ async function captureRollbackSnapshot(worktreeRoot: string): Promise<RollbackSn
       });
     }
   }
-  return { branch: info.branch, headSha: info.headSha, stagedPatch: staged, unstagedPatch: unstaged, untracked };
+  return { branch: info.branch, headSha: info.headSha, stagedPatchBytes, unstagedPatchBytes, untracked };
 }
 
 function writeEntries(worktreeRoot: string, entries: readonly TarEntry[]): void {
@@ -77,17 +83,17 @@ async function restoreRollbackSnapshot(worktreeRoot: string, snap: RollbackSnaps
   }
   await execGit(["reset", "--hard", snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
   await execGit(["clean", "-fd"], { cwd: worktreeRoot, allowNonZero: true });
-  if (snap.stagedPatch.length > 0) {
+  if (snap.stagedPatchBytes.byteLength > 0) {
     await execGit(["apply", "--index", "--binary", "--whitespace=nowarn"], {
       cwd: worktreeRoot,
-      stdin: snap.stagedPatch,
+      stdin: snap.stagedPatchBytes,
       allowNonZero: true,
     });
   }
-  if (snap.unstagedPatch.length > 0) {
+  if (snap.unstagedPatchBytes.byteLength > 0) {
     await execGit(["apply", "--binary", "--whitespace=nowarn"], {
       cwd: worktreeRoot,
-      stdin: snap.unstagedPatch,
+      stdin: snap.unstagedPatchBytes,
       allowNonZero: true,
     });
   }
@@ -136,7 +142,7 @@ export async function materializeWorkspace(options: MaterializeWorkspaceOptions)
   if (baseCheck.exitCode !== 0) {
     throw new TeleportError(
       "git_error",
-      `Target repository does not contain base_sha ${bundle.repo.base_sha}. Ensure both clones share git history.`,
+      `Target repository does not contain base_sha ${bundle.repo.base_sha}. Ensure both clones share git history (run 'git fetch origin' and retry if base_sha is on your remote).`,
       { path: info.worktreeRoot },
     );
   }

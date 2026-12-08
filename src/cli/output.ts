@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { toSafeErrorSummary } from "../core/index";
 import type { TeleportPullResult, TeleportPushResult, TeleportStatusResult } from "../engine/index";
+import type { CloudCredentialSummary } from "../transport/index";
 
 function loadPackageVersion(): string {
   const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
@@ -20,49 +21,78 @@ USAGE
   teleport <command> [flags]
 
 COMMANDS
-  push, cloud     Quiesce session, bundle dirty git state + transcript, and hand off to remote
-  pull, local     Quiesce remote session, pull commits/diffs/transcript back, and reclaim lease
+  login           Sign in to Sibylline Cloud via browser device flow (RFC 8628)
+  logout          Remove saved Sibylline Cloud credentials for the target host
+  whoami          Show current Sibylline Cloud login status
+  cloud           Push live session + dirty git workspace to Sibylline Cloud (zero-config)
+  local           Pull handed-off session + git workspace back from cloud or remote server
+  push            Push live session + dirty git workspace to a remote server or cloud
+  pull [runId]    Pull session + git workspace back (by cloud run ID or --session)
   attach          Attach local OpenCode V2 client to a remote session (--server / --session)
   status          Show local git state and .git/teleport-leases.json status
 
 FLAGS
-  --session, -s <ses_id>         Explicit OpenCode session ID
-  --dir, -d <path>               Local repository directory (default: cwd)
-  --server <url>                 Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                Local server Basic auth password (or OPENCODE_SERVER_PASSWORD)
-  --remote <url>                 Remote opencode serve URL (or TELEPORT_REMOTE_URL)
-  --remote-password <pw>         Remote server password (or TELEPORT_REMOTE_PASSWORD)
-  --remote-dir <path>            Remote repository directory (or TELEPORT_REMOTE_DIR)
-  --ssh <user@host>              SSH host for stock remote opencode serve transport
-  --transport <local|rpc|ssh>    Explicit BYO transport adapter
-  --max-untracked-bytes <n>      Override max untracked archive byte cap (default: 10 MiB)
-  --attach                       Launch opencode --server <remote> --session <id> after push
-  --force                        Override single-writer lease or divergence guard
-  --dry-run                      Print attach command without executing
-  --json                         Emit machine-readable JSON output
-  --help, -h                     Show this help message
-  --version, -v                  Show CLI version
+  --session, -s <ses_id>              Explicit OpenCode session ID
+  --run <run_id>                      Explicit Sibylline Cloud run ID (26-char ULID)
+  --dir, -d <path>                    Local repository directory (default: cwd)
+  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
+  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD)
+  --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
+  --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
+  --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
+  --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
+  --device <name>                     Device label shown during 'teleport login'
+  --ssh <user@host>                   SSH host for stock remote opencode serve transport
+  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
+  --attach                            Launch opencode --server <remote> --session <id> after push
+  --no-attach                         Skip auto-attach after 'teleport cloud'
+  --no-browser                        Print login URL without opening a browser window
+  --force                             Override single-writer lease or divergence guard
+  --dry-run                           Print attach command without executing
+  --json                              Emit machine-readable JSON output
+  --help, -h                          Show this help message
+  --version, -v                       Show CLI version
 `;
 
 export function formatPushResult(result: TeleportPushResult, asJson: boolean): string {
-  if (asJson) return JSON.stringify(result, null, 2);
-  return [
-    `Teleported session ${result.sessionId} -> ${result.remoteUrl}`,
+  // Never serialize attachPassword / dat_token to stdout or JSON output.
+  const safe = {
+    sessionId: result.sessionId,
+    ...(result.runId !== undefined ? { runId: result.runId } : {}),
+    leaseId: result.leaseId,
+    branch: result.branch,
+    baseSha: result.baseSha,
+    headSha: result.headSha,
+    remoteUrl: result.remoteUrl,
+    remoteDirectory: result.remoteDirectory,
+    transport: result.transport,
+    attachCommand: result.attachCommand,
+    ...(result.attachExpiresAt !== undefined ? { attachExpiresAt: result.attachExpiresAt } : {}),
+  };
+  if (asJson) return JSON.stringify(safe, null, 2);
+  const lines = [`Teleported session ${result.sessionId} -> ${result.remoteUrl}`];
+  if (result.runId !== undefined) lines.push(`  run:       ${result.runId}`);
+  lines.push(
     `  branch:    ${result.branch} (${result.headSha.slice(0, 8)})`,
     `  lease:     ${result.leaseId} (local lease = handed_off)`,
     `  transport: ${result.transport}`,
     `  attach:    ${result.attachCommand.join(" ")}`,
-  ].join("\n");
+  );
+  if (result.runId !== undefined) lines.push(`  pull:      teleport pull ${result.runId}`);
+  return lines.join("\n");
 }
 
 export function formatPullResult(result: TeleportPullResult, asJson: boolean): string {
   if (asJson) return JSON.stringify(result, null, 2);
-  return [
-    `Pulled session ${result.sessionId} back locally`,
+  const lines = [`Pulled session ${result.sessionId} back locally`];
+  if (result.runId !== undefined) lines.push(`  run:      ${result.runId}`);
+  lines.push(
     `  branch:   ${result.branch} (${result.headSha.slice(0, 8)})`,
     `  lease:    ${result.leaseId} (local lease = local_active)`,
     `  messages: ${result.messageCount}`,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 export function formatStatusResult(result: TeleportStatusResult, asJson: boolean): string {
@@ -79,9 +109,19 @@ export function formatStatusResult(result: TeleportStatusResult, asJson: boolean
     lines.push("  leases:");
     for (const lease of entries) {
       const target = lease.remote !== null ? ` -> ${lease.remote.url}` : "";
-      lines.push(`    - ${lease.session_id}: ${lease.state}${target}`);
+      const runHint = lease.remote?.runId !== undefined ? ` [run ${lease.remote.runId}]` : "";
+      lines.push(`    - ${lease.session_id}: ${lease.state}${target}${runHint}`);
     }
   }
+  return lines.join("\n");
+}
+
+export function formatCloudLoginResult(summary: CloudCredentialSummary, asJson: boolean): string {
+  if (asJson) return JSON.stringify(summary, null, 2);
+  const lines = [`Signed in to Sibylline Cloud (${summary.apiUrl})`];
+  if (summary.name !== undefined) lines.push(`  token:   ${summary.name}`);
+  if (summary.scopes !== undefined && summary.scopes.length > 0) lines.push(`  scopes:  ${summary.scopes.join(", ")}`);
+  if (summary.expiresAt !== undefined) lines.push(`  expires: ${summary.expiresAt}`);
   return lines.join("\n");
 }
 

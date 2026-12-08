@@ -2,12 +2,13 @@ import type {
   CommitSha,
   LeaseId,
   LeaseStoreDocument,
+  RunId,
   SessionId,
   TeleportBundleV1,
   TeleportLimits,
 } from "../core/index";
 
-export type TransportKind = "local" | "rpc" | "ssh";
+export type TransportKind = "local" | "rpc" | "ssh" | "cloud";
 
 export interface RemoteTarget {
   readonly url: string;
@@ -16,6 +17,9 @@ export interface RemoteTarget {
   readonly username?: string;
   readonly transport: TransportKind;
   readonly sshHost?: string;
+  readonly runId?: RunId;
+  readonly cloudApiUrl?: string;
+  readonly cloudToken?: string;
 }
 
 export interface PushBundleOptions {
@@ -26,16 +30,21 @@ export interface PushBundleOptions {
 export interface PullBundleOptions {
   readonly baseSha?: CommitSha;
   readonly limits?: Partial<TeleportLimits>;
+  readonly runId?: RunId;
 }
 
 export interface PushBundleResult {
   readonly sessionId: SessionId;
+  readonly runId?: RunId;
   readonly remoteUrl: string;
   readonly remoteDirectory: string;
+  readonly cloudApiUrl?: string;
   readonly headSha: CommitSha;
   readonly leaseId: LeaseId;
   readonly transport: TransportKind;
   readonly attachCommand: readonly string[];
+  readonly attachPassword?: string;
+  readonly attachExpiresAt?: string;
 }
 
 export interface RemoteStatusResult {

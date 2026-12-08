@@ -1,6 +1,7 @@
 import { ByoLocalTransport } from "./byo-local";
 import { ByoRpcTransport } from "./byo-rpc";
 import { ByoSshTransport } from "./byo-ssh";
+import { CloudTransport } from "./cloud-transport";
 import type { RemoteTarget, TeleportTransport } from "./types";
 
 export function createTransport(target: RemoteTarget): TeleportTransport {
@@ -11,12 +12,38 @@ export function createTransport(target: RemoteTarget): TeleportTransport {
       return new ByoRpcTransport(target);
     case "ssh":
       return new ByoSshTransport(target);
+    case "cloud":
+      return CloudTransport.fromTarget(target);
   }
 }
 
 export { ByoLocalTransport } from "./byo-local";
 export { ByoRpcTransport, TELEPORT_RPC_ID } from "./byo-rpc";
 export { ByoSshTransport } from "./byo-ssh";
+export {
+  DEVICE_CODE_GRANT_TYPE,
+  loginToCloud,
+  pollDeviceToken,
+  startDeviceAuthorization,
+  type CloudFetch,
+  type CloudLoginOptions,
+  type DeviceAuthorization,
+  type DeviceLoginPrompt,
+} from "./cloud-auth";
+export {
+  buildBearerHeaders,
+  DEFAULT_CLOUD_API_URL,
+  deleteCloudCredential,
+  normalizeCloudApiUrl,
+  readCloudCredentialSummary,
+  resolveCloudToken,
+  resolveCredentialsPath,
+  saveCloudCredential,
+  type CloudCredentialRecord,
+  type CloudCredentialSummary,
+} from "./cloud-credentials";
+export { assertCloudGithubRemote } from "./cloud-protocol";
+export { CloudTransport, type CloudTransportOptions } from "./cloud-transport";
 export type {
   PullBundleOptions,
   PushBundleOptions,

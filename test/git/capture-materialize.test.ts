@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -135,5 +135,96 @@ describe("git workspace capture and transactional materialization", () => {
     expect(isTeleportError(caught) && caught.code === "patch_apply_failed").toBe(true);
     expect(readFileSync(join(remote, "keep.txt"), "utf8")).toBe("remote precious state\n");
     expect(readFileSync(join(remote, "remote-untracked.txt"), "utf8")).toBe("must survive rollback\n");
+  });
+
+  // admits: boundary-io: proves non-UTF-8 (Latin-1) tracked edits round-trip byte-for-byte even when .gitattributes sets diff, restores/removes info/attributes cleanly in normal repos and worktrees, and still rejects secrets on adjacent lines
+  test("preserves non-UTF-8 tracked edits losslessly, restores info/attributes, and still scans secrets", async () => {
+    const { local, remote } = await createLinkedRepos();
+
+    // Commit a .gitattributes forcing text diff on *.txt so core.attributesFile would fail
+    writeFileSync(join(local, ".gitattributes"), "*.txt diff\n");
+    await execGit(["add", ".gitattributes"], { cwd: local });
+    await execGit(["commit", "-m", "add gitattributes"], { cwd: local });
+    await execGit(["push", "origin", "main"], { cwd: local });
+    await execGit(["pull", "--ff-only", "origin", "main"], { cwd: remote });
+
+    const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // caf\xe9\n
+    writeFileSync(join(local, "keep.txt"), latin1);
+
+    const attrsPath = join(local, ".git", "info", "attributes");
+    expect(existsSync(attrsPath)).toBe(false);
+
+    const captured = await captureWorkspace({ cwd: local });
+    expect(captured.worktree_patch).toContain("GIT binary patch");
+    expect(captured.worktree_patch).not.toContain("\uFFFD");
+    // Must not leave info/attributes behind when it did not exist
+    expect(existsSync(attrsPath)).toBe(false);
+
+    const bundle: TeleportBundleV1 = {
+      version: TELEPORT_BUNDLE_VERSION,
+      repo: captured.repo,
+      git_bundle: captured.git_bundle,
+      worktree_patch: captured.worktree_patch,
+      staged_patch: captured.staged_patch,
+      unstaged_patch: captured.unstaged_patch,
+      untracked_archive: captured.untracked_archive,
+      session: { info: { id: parseSessionId("ses_0123456789abcdef") }, messages: [] },
+      lease: { lease_id: generateLeaseId(), from_host: "local", issued_at: new Date().toISOString() },
+    };
+    await materializeWorkspace({ cwd: remote, bundle });
+    expect(readFileSync(join(remote, "keep.txt")).equals(latin1)).toBe(true);
+
+    // Pre-existing info/attributes in a git worktree must be restored byte-for-byte
+    const wtDir = join(makeTempDir("tpt-wt-"), "wt");
+    await execGit(["worktree", "add", "-b", "wt-latin1", wtDir], { cwd: local });
+    const existingAttrs = "# preserve me";
+    writeFileSync(attrsPath, existingAttrs);
+    writeFileSync(join(wtDir, "keep.txt"), latin1);
+    const wtCap = await captureWorkspace({ cwd: wtDir });
+    expect(wtCap.worktree_patch).toContain("GIT binary patch");
+    expect(readFileSync(attrsPath, "utf8")).toBe(existingAttrs);
+
+    // Secret on an adjacent line in a non-UTF-8 file must STILL be caught BEFORE binary conversion
+    const syntheticPat = ["ghp", "_", "1234567890abcdef1234567890abcdef1234"].join("");
+    const secretPlusLatin1 = Buffer.concat([
+      latin1,
+      Buffer.from(`const key = '${syntheticPat}';\n`, "utf8"),
+    ]);
+    writeFileSync(join(local, "keep.txt"), secretPlusLatin1);
+    let secretErr: unknown;
+    try {
+      await captureWorkspace({ cwd: local });
+    } catch (err) {
+      secretErr = err;
+    }
+    expect(isTeleportError(secretErr) && secretErr.code === "secret_detected").toBe(true);
+    expect(readFileSync(attrsPath, "utf8")).toBe(existingAttrs);
+  });
+
+  // admits: boundary-io: proves rollback snapshot preserves non-UTF-8 local edits byte-for-byte when incoming patch apply fails
+  test("rollback preserves non-UTF-8 local edits byte-for-byte on patch apply failure", async () => {
+    const { local, remote } = await createLinkedRepos();
+    const latin1 = Buffer.from([0x72, 0xe9, 0x73, 0x75, 0x6d, 0xe9, 0x0a]); // r\xe9sum\xe9\n
+    writeFileSync(join(remote, "keep.txt"), latin1);
+
+    const info = await inspectRepo(local);
+    const brokenBundle: TeleportBundleV1 = {
+      version: TELEPORT_BUNDLE_VERSION,
+      repo: { remote_url: info.remoteUrl, branch: info.branch, base_sha: info.baseSha, head_sha: info.headSha },
+      git_bundle: null,
+      worktree_patch: "diff --git a/missing.txt b/missing.txt\n--- a/missing.txt\n+++ b/missing.txt\n@@ -1 +1 @@\n-a\n+b\n",
+      untracked_archive: null,
+      session: { info: { id: parseSessionId("ses_0123456789abcdef") }, messages: [] },
+      lease: { lease_id: generateLeaseId(), from_host: "local", issued_at: new Date().toISOString() },
+    };
+
+    let caught: unknown;
+    try {
+      await materializeWorkspace({ cwd: remote, bundle: brokenBundle });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isTeleportError(caught) && caught.code === "patch_apply_failed").toBe(true);
+    expect(readFileSync(join(remote, "keep.txt")).equals(latin1)).toBe(true);
   });
 });

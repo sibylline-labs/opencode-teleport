@@ -103,10 +103,31 @@ Inside any OpenCode V2 session:
 
 While a session's lease is `handed_off`, the plugin refuses local prompt admission to prevent accidental split-brain divergence until you pull the session back or pass `--force`.
 
+## Zero-Config Sibylline Cloud
+
+Want managed cloud sandboxes without running your own `opencode serve`? Sign in once via RFC-8628 device flow and teleport directly to Sibylline Cloud:
+
+```bash
+# 1. Authenticate in your browser (stores 0600 host-bound credentials under ~/.config/opencode-teleport/credentials.json)
+teleport login
+
+# 2. Push your live session + dirty git workspace to a managed cloud sandbox and attach
+teleport cloud --session "$SESSION_ID" --server "$LOCAL_SERVER"
+
+# 3. Pull commits, dirty edits, and updated transcript back locally (or paste the run ID from Dash)
+teleport local --server "$LOCAL_SERVER"
+teleport pull <run_id> --server "$LOCAL_SERVER"
+
+# Check login state or sign out
+teleport whoami
+teleport logout
+```
+
 ## Transport Modes
 
 | Mode | Flag | When to Use |
 |---|---|---|
+| `cloud` | `teleport cloud` / `--transport cloud` | Managed Sibylline Cloud sandboxes (`POST /v1/demeter/runs/teleport` and `/export`); zero remote server setup after `teleport login` |
 | `rpc` | `--transport rpc` | Remote `opencode serve` loads `@sibylline-labs/opencode-teleport`; transfers workspace + session over HTTP/HTTPS/Tailscale via `/api/rpc/opencode-teleport/*` |
 | `ssh` | `--ssh user@host` | Stock remote `opencode serve` without the plugin installed; materializes git workspace over SSH and transfers session over OpenCode HTTP API |
 | `local` | `--transport local` | Second `opencode serve` on the same machine or shared filesystem |

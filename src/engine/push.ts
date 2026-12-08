@@ -10,6 +10,7 @@ import {
   TELEPORT_BUNDLE_VERSION,
   type CommitSha,
   type LeaseId,
+  type RunId,
   type SessionId,
   type TeleportLimits,
 } from "../core/index";
@@ -30,6 +31,7 @@ export interface TeleportPushOptions {
 
 export interface TeleportPushResult {
   readonly sessionId: SessionId;
+  readonly runId?: RunId;
   readonly leaseId: LeaseId;
   readonly branch: string;
   readonly baseSha: CommitSha;
@@ -38,6 +40,8 @@ export interface TeleportPushResult {
   readonly remoteDirectory: string;
   readonly transport: TransportKind;
   readonly attachCommand: readonly string[];
+  readonly attachPassword?: string;
+  readonly attachExpiresAt?: string;
 }
 
 export async function teleportPush(options: TeleportPushOptions): Promise<TeleportPushResult> {
@@ -98,7 +102,8 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
     });
 
-    // Step 6 (SM1): Commit local handed_off lease ONLY after remote push succeeded
+    const cloudApiUrl = pushed.cloudApiUrl ?? options.remote.cloudApiUrl;
+    // Step 6 (SM1): Commit local handed_off lease ONLY after remote push succeeded (never store dat_token)
     await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
       next: commitLocalHandoff(current, {
         sessionId,
@@ -110,6 +115,8 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
           directory: pushed.remoteDirectory,
           transport: pushed.transport,
           ...(options.remote.sshHost !== undefined ? { sshHost: options.remote.sshHost } : {}),
+          ...(pushed.runId !== undefined ? { runId: pushed.runId } : {}),
+          ...(cloudApiUrl !== undefined ? { cloudApiUrl } : {}),
         },
         handoffHeadSha: captured.repo.head_sha,
         handoffFingerprint: captured.fingerprint,
@@ -120,6 +127,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
 
     return {
       sessionId,
+      ...(pushed.runId !== undefined ? { runId: pushed.runId } : {}),
       leaseId,
       branch: captured.repo.branch,
       baseSha: captured.repo.base_sha,
@@ -128,6 +136,8 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       remoteDirectory: pushed.remoteDirectory,
       transport: pushed.transport,
       attachCommand: pushed.attachCommand,
+      ...(pushed.attachPassword !== undefined ? { attachPassword: pushed.attachPassword } : {}),
+      ...(pushed.attachExpiresAt !== undefined ? { attachExpiresAt: pushed.attachExpiresAt } : {}),
     };
   } catch (err) {
     // SM3: Compensating revert so handing_off is never stranded on error
