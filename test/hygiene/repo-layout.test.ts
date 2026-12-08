@@ -32,7 +32,6 @@ describe("repository layout and contributor hygiene", () => {
       "docs/README.md",
       "docs/ARCHITECTURE.md",
       "docs/ERRORS.md",
-      "docs/ECOSYSTEM-SUBMISSIONS.md",
       "docs/assets/demo.svg",
       "docs/assets/demo.cast",
       "docs/dev/LAYOUT.md",

@@ -155,7 +155,6 @@ Every push or pull builds a strict-versioned, self-contained `teleport-bundle@1`
 - [Architecture & Protocol (`teleport-bundle@1`)](docs/ARCHITECTURE.md)
 - [Error Catalog & Remediation](docs/ERRORS.md)
 - [Repository Layout & Hygiene](docs/dev/LAYOUT.md)
-- [Ecosystem Submission Pack](docs/ECOSYSTEM-SUBMISSIONS.md)
 
 ## License
 
