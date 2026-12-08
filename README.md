@@ -123,6 +123,8 @@ teleport whoami
 teleport logout
 ```
 
+A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus keeps its subscriptions and messages across the round trip: the cloud session gets what you had not acked, and your laptop gets what the cloud session had not acked. Wait for `teleport cloud` to return before you close the lid. See [Event Bus Handoff](docs/ARCHITECTURE.md#event-bus-handoff).
+
 ## Transport Modes
 
 | Mode | Flag | When to Use |

@@ -9,6 +9,7 @@ import {
   releaseRemoteLease,
   TeleportError,
 } from "../core/index";
+import { createErisBus } from "../bus/index";
 import { teleportPull, teleportPush, teleportStatus } from "../engine/index";
 import { captureWorkspace, inspectRepo, materializeWorkspace, mutateSessionLease } from "../git/index";
 import { buildAttachCommand, runAttach } from "../opencode/index";
@@ -157,6 +158,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     }
 
     const localServer = resolveLocalServerConfig(args, localDir, env);
+    const bus = createErisBus({ cwd: localDir, env });
     const maxUntracked = resolveMaxUntrackedBytes(args, localDir);
 
     if (args.command === "push") {
@@ -186,6 +188,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         localDir,
         localServer,
         remote,
+        bus,
         force: args.force,
         ...(cloudTransport !== undefined ? { transport: cloudTransport } : {}),
         ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
@@ -211,6 +214,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       ...(args.runId !== undefined ? { runId: args.runId } : {}),
       localDir,
       localServer,
+      bus,
       ...(Object.keys(partialRemote).length > 0 ? { remote: partialRemote } : {}),
       cloudOptions: {
         env,

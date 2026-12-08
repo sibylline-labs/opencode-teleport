@@ -2,7 +2,7 @@
 
 ## Planes
 
-The package is partitioned into seven isolated planes under `src/`:
+The package is partitioned into eight isolated planes under `src/`:
 
 1. `src/core/` — Runtime-agnostic pure logic: types, branded IDs, `teleport-bundle@1` validation, secret scanner, pure POSIX ustar+gzip archive codec, lease FSM, and closed error catalog.
 2. `src/git/` — Argv-only git subprocess execution, workspace capture, transactional workspace materialization with backup/rollback, and `O_EXCL`-locked `.git/teleport-leases.json` persistence.
@@ -11,6 +11,18 @@ The package is partitioned into seven isolated planes under `src/`:
 5. `src/engine/` — Transactional `teleportPush`, `teleportPull`, and `teleportStatus` orchestrators.
 6. `src/plugin/` — OpenCode V2 server plugin (`Plugin.define`) registering `/teleport`, prompt-admission lease enforcement (`session.hook("prompt")`), and `TeleportRpc` (`Rpc.define`).
 7. `src/cli/` + `bin/teleport.ts` — Standalone `teleport` CLI (`login`, `logout`, `whoami`, `push`, `pull`, `cloud`, `local`, `attach`, `status`).
+8. `src/bus/` — Optional handoff of the session's [eris](https://github.com/sibylline-labs/eris) event bus subscriptions, through the `eris` CLI.
+
+## Event Bus Handoff
+
+A session that subscribed to the eris event bus keeps its subscriptions across a cloud round trip. Without eris, a bus daemon or a subscription, every step below is skipped and the teleport is unchanged.
+
+1. **Push, before quiesce**: `eris bus pause` stops local delivery. Events and messages are held on the hub for the next owner.
+2. **Push, after the cloud run is `running`**: the cloud session attaches and the hub moves ownership. `teleport` waits up to 45 seconds for `away`, because this machine keeps the session on the roster, with its agent, issue and repo, until then. Keep the laptop online until the command returns.
+3. **Push failure**: `eris bus resume` delivers what was held.
+4. **Pull, after the session and lease are restored**: `eris bus resume` takes the session back. It gets what the cloud session did not ack, once, then new events.
+
+The result's `bus` field (JSON) or `bus:` line says where the session ended up. An eris refusal is reported as `failed` and never fails the teleport.
 
 ## `teleport-bundle@1` Envelope
 

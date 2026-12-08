@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { BusState } from "../bus/index";
 import { toSafeErrorSummary } from "../core/index";
 import type { TeleportPullResult, TeleportPushResult, TeleportStatusResult } from "../engine/index";
 import type { CloudCredentialSummary } from "../transport/index";
@@ -55,6 +56,17 @@ FLAGS
   --version, -v                       Show CLI version
 `;
 
+const BUS_LINES: Readonly<Record<Exclude<BusState, "none">, string>> = {
+  away: "handed over to the cloud session",
+  paused: "paused; the cloud session has not taken over yet",
+  local: "delivered to this machine",
+  failed: "eris refused the handoff (see 'eris bus status')",
+};
+
+function busLine(state: BusState | undefined, pad: string): string[] {
+  return state === undefined || state === "none" ? [] : [`  ${"bus:".padEnd(pad.length)}${BUS_LINES[state]}`];
+}
+
 export function formatPushResult(result: TeleportPushResult, asJson: boolean): string {
   // Never serialize attachPassword / dat_token to stdout or JSON output.
   const safe = {
@@ -69,6 +81,7 @@ export function formatPushResult(result: TeleportPushResult, asJson: boolean): s
     transport: result.transport,
     attachCommand: result.attachCommand,
     ...(result.attachExpiresAt !== undefined ? { attachExpiresAt: result.attachExpiresAt } : {}),
+    ...(result.bus !== undefined ? { bus: result.bus } : {}),
   };
   if (asJson) return JSON.stringify(safe, null, 2);
   const lines = [`Teleported session ${result.sessionId} -> ${result.remoteUrl}`];
@@ -80,6 +93,7 @@ export function formatPushResult(result: TeleportPushResult, asJson: boolean): s
     `  attach:    ${result.attachCommand.join(" ")}`,
   );
   if (result.runId !== undefined) lines.push(`  pull:      teleport pull ${result.runId}`);
+  lines.push(...busLine(result.bus, "attach:    "));
   return lines.join("\n");
 }
 
@@ -92,6 +106,7 @@ export function formatPullResult(result: TeleportPullResult, asJson: boolean): s
     `  lease:    ${result.leaseId} (local lease = local_active)`,
     `  messages: ${result.messageCount}`,
   );
+  lines.push(...busLine(result.bus, "messages: "));
   return lines.join("\n");
 }
 
