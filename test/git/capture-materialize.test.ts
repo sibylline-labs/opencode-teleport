@@ -185,9 +185,10 @@ describe("git workspace capture and transactional materialization", () => {
     expect(readFileSync(attrsPath, "utf8")).toBe(existingAttrs);
 
     // Secret on an adjacent line in a non-UTF-8 file must STILL be caught BEFORE binary conversion
+    const syntheticPat = ["ghp", "_", "1234567890abcdef1234567890abcdef1234"].join("");
     const secretPlusLatin1 = Buffer.concat([
       latin1,
-      Buffer.from("const key = 'ghp_1234567890abcdef1234567890abcdef1234';\n", "utf8"),
+      Buffer.from(`const key = '${syntheticPat}';\n`, "utf8"),
     ]);
     writeFileSync(join(local, "keep.txt"), secretPlusLatin1);
     let secretErr: unknown;
