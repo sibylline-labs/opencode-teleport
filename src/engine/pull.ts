@@ -1,3 +1,4 @@
+import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
   assertLocalCanPull,
   parseRunId,
@@ -42,6 +43,7 @@ export interface TeleportPullOptions {
   readonly localClient?: OpenCodeServerClient;
   readonly transport?: TeleportTransport;
   readonly cloudOptions?: Omit<CloudTransportOptions, "apiUrl" | "runId">;
+  readonly bus?: BusHandoff;
 }
 
 export interface TeleportPullResult {
@@ -52,6 +54,8 @@ export interface TeleportPullResult {
   readonly headSha: CommitSha;
   readonly messageCount: number;
   readonly porcelainStatus: string;
+  /** Where the session's event bus subscriptions ended up; absent when it is on no bus. */
+  readonly bus?: BusState;
 }
 
 function resolvePullTarget(explicit: Partial<RemoteTarget> | undefined, leaseRemote: LeaseRemoteRef | null): RemoteTarget {
@@ -123,6 +127,16 @@ function buildPullTransport(
     });
   }
   return createTransport(target);
+}
+
+/** Deliver bus events here again, once the session and its lease are back. */
+async function resumeBus(
+  options: TeleportPullOptions,
+  cwd: string,
+  sessionId: SessionId,
+): Promise<{ readonly bus?: BusState }> {
+  const state = await (options.bus ?? createErisBus({ cwd })).resume(sessionId);
+  return state === "none" ? {} : { bus: state };
 }
 
 export async function teleportPull(options: TeleportPullOptions): Promise<TeleportPullResult> {
@@ -214,6 +228,7 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
       headSha: finalInfo.headSha,
       messageCount: bundle.session.messages.length,
       porcelainStatus: finalInfo.porcelainStatus,
+      ...(await resumeBus(options, finalInfo.worktreeRoot, sessionId)),
     };
   }
 
@@ -263,5 +278,6 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
     headSha: finalInfo.headSha,
     messageCount: bundle.session.messages.length,
     porcelainStatus: finalInfo.porcelainStatus,
+    ...(remoteTarget.transport === "cloud" ? await resumeBus(options, finalInfo.worktreeRoot, sessionId) : {}),
   };
 }

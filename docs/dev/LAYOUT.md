@@ -54,6 +54,9 @@ src/
     cloud-auth.ts             # RFC-8628 device authorization flow (/v1/device/*)
     cloud-protocol.ts         # Cloud error mapping, github.com remote guard, reply parsers
     cloud-transport.ts        # Sibylline Cloud teleport/export polling adapter
+  bus/                        # eris event bus handoff (optional; skipped when eris is absent)
+    index.ts
+    handoff.ts                # Argv-only `eris bus pause|status|resume` calls with a deadline
   engine/                     # Plane 5: Transactional push, pull, status orchestrators
     index.ts
     push.ts

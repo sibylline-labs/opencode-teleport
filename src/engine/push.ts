@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
   abortLocalHandoff,
   beginLocalHandoff,
@@ -27,6 +28,7 @@ export interface TeleportPushOptions {
   readonly limits?: Partial<TeleportLimits>;
   readonly localClient?: OpenCodeServerClient;
   readonly transport?: TeleportTransport;
+  readonly bus?: BusHandoff;
 }
 
 export interface TeleportPushResult {
@@ -42,6 +44,8 @@ export interface TeleportPushResult {
   readonly attachCommand: readonly string[];
   readonly attachPassword?: string;
   readonly attachExpiresAt?: string;
+  /** Where the session's event bus subscriptions ended up; absent when it is on no bus. */
+  readonly bus?: BusState;
 }
 
 export async function teleportPush(options: TeleportPushOptions): Promise<TeleportPushResult> {
@@ -61,20 +65,28 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     result: undefined,
   }));
 
+  // Only a cloud session takes its bus subscriptions over; any other remote has no bus client.
+  const bus = options.remote.transport === "cloud" ? (options.bus ?? createErisBus({ cwd: localInfo.worktreeRoot })) : undefined;
+  let busState: BusState = "none";
+  let result: TeleportPushResult;
+
   try {
     const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
     const transport = options.transport ?? createTransport(options.remote);
 
-    // Step 2: Quiesce local session so all in-flight inbox items drain before export
+    // Step 2: Hold bus events for the cloud session, so none reaches the local copy after its export
+    if (bus !== undefined) busState = await bus.pause(sessionId);
+
+    // Step 3: Quiesce local session so all in-flight inbox items drain before export
     await localClient.quiesce(sessionId, localInfo.worktreeRoot);
 
-    // Step 3: Capture dirty git state & run fail-closed secret/binary/size checks BEFORE network transfer
+    // Step 4: Capture dirty git state & run fail-closed secret/binary/size checks BEFORE network transfer
     const captured = await captureWorkspace({
       cwd: localInfo.worktreeRoot,
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
     });
 
-    // Step 4: Export drained OpenCode V2 session transcript
+    // Step 5: Export drained OpenCode V2 session transcript
     const session = await localClient.exportSession(sessionId, localInfo.worktreeRoot);
 
     const leaseId = generateLeaseId();
@@ -96,14 +108,14 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       options.limits,
     );
 
-    // Step 5: Push bundle to remote target (materialize + session import + remote_active lease)
+    // Step 6: Push bundle to remote target (materialize + session import + remote_active lease)
     const pushed = await transport.pushBundle(bundle, {
       ...(options.force !== undefined ? { force: options.force } : {}),
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
     });
 
     const cloudApiUrl = pushed.cloudApiUrl ?? options.remote.cloudApiUrl;
-    // Step 6 (SM1): Commit local handed_off lease ONLY after remote push succeeded (never store dat_token)
+    // Step 7 (SM1): Commit local handed_off lease ONLY after remote push succeeded (never store dat_token)
     await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
       next: commitLocalHandoff(current, {
         sessionId,
@@ -125,7 +137,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       result: undefined,
     }));
 
-    return {
+    result = {
       sessionId,
       ...(pushed.runId !== undefined ? { runId: pushed.runId } : {}),
       leaseId,
@@ -140,6 +152,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       ...(pushed.attachExpiresAt !== undefined ? { attachExpiresAt: pushed.attachExpiresAt } : {}),
     };
   } catch (err) {
+    if (bus !== undefined && busState !== "none") await bus.resume(sessionId);
     // SM3: Compensating revert so handing_off is never stranded on error
     await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
       next: abortLocalHandoff(current, { sessionId, opToken, nowIso: new Date().toISOString() }),
@@ -147,4 +160,8 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     }));
     throw err;
   }
+
+  // Step 8: This machine keeps the session listed on the bus until the cloud session attaches, so wait for that.
+  if (bus !== undefined && busState === "paused") busState = await bus.awaitTaken(sessionId);
+  return busState === "none" ? result : { ...result, bus: busState };
 }

@@ -34,6 +34,7 @@ See [`docs/dev/LAYOUT.md`](docs/dev/LAYOUT.md) and [`docs/ARCHITECTURE.md`](docs
    - `src/git/`: argv-only git subprocess execution, workspace capture/materialization, and atomic `.git/teleport-leases.json` persistence. Never uses shell interpolation.
    - `src/opencode/`: OpenCode V2 HTTP/CLI client with host-bound Basic auth, quiesce (`interrupt?resume=false` + `wait`), export, and safe replace-import with rollback.
    - `src/transport/`: pluggable `TeleportTransport` adapters (`byo-local`, `byo-rpc`, `byo-ssh`).
+   - `src/bus/`: optional `eris bus` handoff around a cloud push and pull; never fails a teleport.
    - `src/engine/`: transactional push, pull, and status orchestrators.
    - `src/plugin/`: OpenCode V2 server plugin (`/teleport` slash command, prompt-admission lease guard, `opencode-teleport` RPC).
    - `src/cli/` + `bin/teleport.ts`: standalone `teleport` CLI.
