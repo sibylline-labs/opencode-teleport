@@ -1,5 +1,5 @@
 import { TeleportError } from "../errors/teleport-error";
-import type { CommitSha, LeaseId, SessionId } from "../types/ids";
+import type { CommitSha, LeaseId, RunId, SessionId } from "../types/ids";
 
 export const LEASE_STORE_VERSION = 1 as const;
 export const DEFAULT_IN_FLIGHT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -9,8 +9,10 @@ export type LeaseState = "local_active" | "handing_off" | "handed_off" | "remote
 export interface LeaseRemoteRef {
   readonly url: string;
   readonly directory: string;
-  readonly transport: "local" | "rpc" | "ssh";
+  readonly transport: "local" | "rpc" | "ssh" | "cloud";
   readonly sshHost?: string;
+  readonly runId?: RunId;
+  readonly cloudApiUrl?: string;
 }
 
 export interface SessionLeaseRecord {

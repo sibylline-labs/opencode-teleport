@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   generateLeaseId,
+  isRunId,
   isTeleportError,
+  parseRunId,
   parseTeleportBundle,
   TELEPORT_BUNDLE_VERSION,
 } from "../../src/core/index";
@@ -53,5 +55,31 @@ describe("core teleport-bundle@1 validation", () => {
       patchErr = err;
     }
     expect(isTeleportError(patchErr) && patchErr.code === "size_limit_exceeded").toBe(true);
+  });
+
+  // admits: algorithmic: validates RunId Crockford ULID parsing (accepts valid 26-char ULIDs, rejects lowercase, forbidden Crockford chars I/L/O/U, and wrong lengths)
+  test("validates Crockford ULID RunId values strictly", () => {
+    const validId = "01JDEMRN000000000000000030";
+    expect(isRunId(validId)).toBe(true);
+    expect(String(parseRunId(validId))).toBe(validId);
+
+    for (const bad of [
+      "01jdemrn000000000000000030", // lowercase
+      "01JDEMRN00000000000000000I", // forbidden I
+      "01JDEMRN00000000000000000L", // forbidden L
+      "01JDEMRN00000000000000000O", // forbidden O
+      "01JDEMRN00000000000000000U", // forbidden U
+      "01JDEMRN", // too short
+      "ses_0123456789abcdef",
+    ]) {
+      expect(isRunId(bad)).toBe(false);
+      let err: unknown;
+      try {
+        parseRunId(bad);
+      } catch (e) {
+        err = e;
+      }
+      expect(isTeleportError(err) && err.code === "invalid_arguments").toBe(true);
+    }
   });
 });

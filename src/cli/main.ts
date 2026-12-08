@@ -12,8 +12,9 @@ import {
 import { teleportPull, teleportPush, teleportStatus } from "../engine/index";
 import { captureWorkspace, inspectRepo, materializeWorkspace, mutateSessionLease } from "../git/index";
 import { buildAttachCommand, runAttach } from "../opencode/index";
-import type { RemoteTarget } from "../transport/index";
+import { CloudTransport, type CloudFetch, type RemoteTarget } from "../transport/index";
 import { parseCliArgs } from "./args";
+import { runCloudAuthCommand } from "./cloud-commands";
 import { resolveLocalServerConfig, resolveMaxUntrackedBytes, resolveRemoteTarget } from "./config";
 import {
   CLI_HELP_TEXT,
@@ -29,6 +30,11 @@ export interface CliIo {
   readonly stderr: (line: string) => void;
   readonly readStdin?: () => Promise<string>;
   readonly env?: Record<string, string | undefined>;
+  readonly isTTY?: boolean;
+  readonly fetchFn?: CloudFetch;
+  readonly sleepFn?: (ms: number) => Promise<void>;
+  readonly nowFn?: () => number;
+  readonly spawnAttach?: typeof runAttach;
 }
 
 const DEFAULT_IO: CliIo = {
@@ -43,7 +49,9 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     const args = parseCliArgs(argv);
     jsonMode = args.json;
     const env = io.env ?? process.env;
+    const isTTY = io.isTTY ?? Boolean(process.stdout.isTTY);
     const localDir = args.localDir ?? process.cwd();
+    const attachRunner = io.spawnAttach ?? runAttach;
 
     if (args.command === "help") {
       io.stdout(CLI_HELP_TEXT.trimEnd());
@@ -52,6 +60,17 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     if (args.command === "version") {
       io.stdout(CLI_VERSION);
       return 0;
+    }
+    if (args.command === "login" || args.command === "logout" || args.command === "whoami") {
+      return await runCloudAuthCommand(args, localDir, {
+        stdout: io.stdout,
+        stderr: io.stderr,
+        env,
+        isTTY,
+        ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+        ...(io.sleepFn !== undefined ? { sleepFn: io.sleepFn } : {}),
+        ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
+      });
     }
 
     if (args.command === "status") {
@@ -69,22 +88,18 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       if (remote.url === undefined) {
         throw new TeleportError("config_missing", "attach requires --remote <url> or TELEPORT_REMOTE_URL.");
       }
-      const cmd = buildAttachCommand({
+      const attachOpts = {
         serverUrl: remote.url,
         sessionId,
-        ...(remote.directory !== undefined ? { directory: remote.directory } : {}),
+        ...(remote.directory !== undefined && remote.directory.length > 0 ? { directory: remote.directory } : {}),
         ...(remote.password !== undefined ? { password: remote.password } : {}),
-      });
+      };
+      const cmd = buildAttachCommand(attachOpts);
       if (args.dryRun) {
         io.stdout(args.json ? JSON.stringify({ command: cmd }) : cmd.join(" "));
         return 0;
       }
-      return await runAttach({
-        serverUrl: remote.url,
-        sessionId,
-        ...(remote.directory !== undefined ? { directory: remote.directory } : {}),
-        ...(remote.password !== undefined ? { password: remote.password } : {}),
-      });
+      return await attachRunner(attachOpts);
     }
 
     if (args.command === "_remote-receive") {
@@ -141,11 +156,11 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       return 0;
     }
 
-    const sessionId = parseSessionId(args.sessionId, "--session");
     const localServer = resolveLocalServerConfig(args, localDir, env);
     const maxUntracked = resolveMaxUntrackedBytes(args, localDir);
 
     if (args.command === "push") {
+      const sessionId = parseSessionId(args.sessionId, "--session");
       const partialRemote = resolveRemoteTarget(args, localDir, env, true);
       const remote: RemoteTarget = {
         url: partialRemote.url!,
@@ -153,22 +168,38 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         transport: partialRemote.transport ?? "local",
         ...(partialRemote.password !== undefined ? { password: partialRemote.password } : {}),
         ...(partialRemote.sshHost !== undefined ? { sshHost: partialRemote.sshHost } : {}),
+        ...(partialRemote.cloudApiUrl !== undefined ? { cloudApiUrl: partialRemote.cloudApiUrl } : {}),
       };
+      const cloudTransport =
+        remote.transport === "cloud"
+          ? new CloudTransport({
+              apiUrl: remote.cloudApiUrl ?? remote.url,
+              env,
+              ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+              ...(io.sleepFn !== undefined ? { sleepFn: io.sleepFn } : {}),
+              ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
+            })
+          : undefined;
+
       const result = await teleportPush({
         sessionId,
         localDir,
         localServer,
         remote,
         force: args.force,
+        ...(cloudTransport !== undefined ? { transport: cloudTransport } : {}),
         ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
       });
       io.stdout(formatPushResult(result, args.json));
-      if (args.attach) {
-        return await runAttach({
+      const shouldAttach =
+        args.attach || (remote.transport === "cloud" && args.invokedAs === "cloud" && isTTY && !args.noAttach && !args.json);
+      if (shouldAttach) {
+        const attachPassword = result.attachPassword ?? remote.password;
+        return await attachRunner({
           serverUrl: result.remoteUrl,
           sessionId: result.sessionId,
-          directory: result.remoteDirectory,
-          ...(remote.password !== undefined ? { password: remote.password } : {}),
+          ...(result.remoteDirectory.length > 0 ? { directory: result.remoteDirectory } : {}),
+          ...(attachPassword !== undefined ? { password: attachPassword } : {}),
         });
       }
       return 0;
@@ -176,10 +207,17 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
 
     const partialRemote = resolveRemoteTarget(args, localDir, env, false);
     const result = await teleportPull({
-      sessionId,
+      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {}),
+      ...(args.runId !== undefined ? { runId: args.runId } : {}),
       localDir,
       localServer,
       ...(Object.keys(partialRemote).length > 0 ? { remote: partialRemote } : {}),
+      cloudOptions: {
+        env,
+        ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+        ...(io.sleepFn !== undefined ? { sleepFn: io.sleepFn } : {}),
+        ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
+      },
       force: args.force,
       ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
     });

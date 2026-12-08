@@ -1,17 +1,22 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TeleportError } from "../core/index";
+import { parseRunId, TeleportError } from "../core/index";
 import type { OpenCodeServerConfig } from "../opencode/index";
-import type { RemoteTarget, TransportKind } from "../transport/index";
+import { DEFAULT_CLOUD_API_URL, normalizeCloudApiUrl, type RemoteTarget, type TransportKind } from "../transport/index";
 import type { ParsedCliArgs } from "./args";
 
 interface FileConfig {
   readonly serverUrl?: string;
   readonly remoteUrl?: string;
   readonly remoteDir?: string;
+  readonly cloudUrl?: string;
   readonly sshHost?: string;
   readonly transport?: TransportKind;
   readonly maxUntrackedBytes?: number;
+}
+
+function isTransportKind(value: string | undefined): value is TransportKind {
+  return value === "local" || value === "rpc" || value === "ssh" || value === "cloud";
 }
 
 function readRepoConfig(localDir: string): FileConfig {
@@ -30,18 +35,30 @@ function readRepoConfig(localDir: string): FileConfig {
   const serverUrl = typeof obj["serverUrl"] === "string" ? obj["serverUrl"] : undefined;
   const remoteUrl = typeof obj["remoteUrl"] === "string" ? obj["remoteUrl"] : undefined;
   const remoteDir = typeof obj["remoteDir"] === "string" ? obj["remoteDir"] : undefined;
+  const cloudUrl = typeof obj["cloudUrl"] === "string" ? obj["cloudUrl"] : undefined;
   const sshHost = typeof obj["sshHost"] === "string" ? obj["sshHost"] : undefined;
   const t = typeof obj["transport"] === "string" ? obj["transport"] : undefined;
-  const transport: TransportKind | undefined = t === "local" || t === "rpc" || t === "ssh" ? t : undefined;
+  const transport = isTransportKind(t) ? t : undefined;
   const maxUntrackedBytes = typeof obj["maxUntrackedBytes"] === "number" ? obj["maxUntrackedBytes"] : undefined;
   return {
     ...(serverUrl !== undefined ? { serverUrl } : {}),
     ...(remoteUrl !== undefined ? { remoteUrl } : {}),
     ...(remoteDir !== undefined ? { remoteDir } : {}),
+    ...(cloudUrl !== undefined ? { cloudUrl } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
     ...(maxUntrackedBytes !== undefined ? { maxUntrackedBytes } : {}),
   };
+}
+
+export function resolveCloudApiUrl(
+  args: ParsedCliArgs,
+  localDir: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const fileCfg = readRepoConfig(localDir);
+  const raw = args.cloudUrl ?? env["TELEPORT_CLOUD_URL"] ?? fileCfg.cloudUrl ?? DEFAULT_CLOUD_API_URL;
+  return normalizeCloudApiUrl(raw);
 }
 
 export function resolveLocalServerConfig(
@@ -76,15 +93,42 @@ export function resolveRemoteTarget(
   const sshHost = args.sshHost ?? env["TELEPORT_SSH"] ?? fileCfg.sshHost;
   const password = args.remotePassword ?? env["TELEPORT_REMOTE_PASSWORD"];
   const envTransport = env["TELEPORT_TRANSPORT"];
-  const parsedEnvTransport: TransportKind | undefined =
-    envTransport === "local" || envTransport === "rpc" || envTransport === "ssh" ? envTransport : undefined;
+  const parsedEnvTransport = isTransportKind(envTransport) ? envTransport : undefined;
+
+  const hasExplicitByo =
+    args.remoteUrl !== undefined ||
+    args.remoteDir !== undefined ||
+    args.sshHost !== undefined ||
+    (args.transport !== undefined && args.transport !== "cloud") ||
+    (url !== undefined && directory !== undefined);
+
+  const cloudRequested =
+    args.transport === "cloud" ||
+    parsedEnvTransport === "cloud" ||
+    fileCfg.transport === "cloud" ||
+    args.runId !== undefined ||
+    args.cloudUrl !== undefined ||
+    (args.invokedAs === "cloud" && !hasExplicitByo);
+
+  if (cloudRequested) {
+    const cloudApiUrl = resolveCloudApiUrl(args, localDir, env);
+    const runId = args.runId !== undefined ? parseRunId(args.runId, "run_id") : undefined;
+    return {
+      url: cloudApiUrl,
+      directory: "",
+      transport: "cloud",
+      cloudApiUrl,
+      ...(runId !== undefined ? { runId } : {}),
+    };
+  }
+
   const transport: TransportKind | undefined =
     args.transport ?? parsedEnvTransport ?? fileCfg.transport ?? (sshHost !== undefined ? "ssh" : undefined);
 
   if (required && (url === undefined || directory === undefined)) {
     throw new TeleportError(
       "config_missing",
-      "Remote target requires --remote <url> and --remote-dir <path> (or TELEPORT_REMOTE_URL / TELEPORT_REMOTE_DIR).",
+      "Remote target requires --remote <url> and --remote-dir <path> (or use 'teleport cloud' / --transport cloud for Sibylline Cloud).",
     );
   }
 

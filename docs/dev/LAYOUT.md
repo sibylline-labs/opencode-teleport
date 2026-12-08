@@ -44,12 +44,16 @@ src/
     auth.ts                   # Origin-bound Basic auth header builder
     client.ts                 # Quiesce (interrupt + wait), export, safe replace-import with rollback
     cli-fallback.ts           # CLI export/import fallback & attach command builder
-  transport/                  # Plane 4: BYO remote server transports
+  transport/                  # Plane 4: BYO remote server & Sibylline Cloud transports
     index.ts
     types.ts                  # TeleportTransport interface & RemoteTarget types
     byo-local.ts              # Local/shared-FS + remote opencode serve transport
     byo-rpc.ts                # HTTP/HTTPS/Tailscale OpenCode V2 Plugin RPC transport
     byo-ssh.ts                # SSH + remote opencode serve transport
+    cloud-credentials.ts      # Host-bound 0600 credential store & Bearer header builder
+    cloud-auth.ts             # RFC-8628 device authorization flow (/v1/device/*)
+    cloud-protocol.ts         # Cloud error mapping, github.com remote guard, reply parsers
+    cloud-transport.ts        # Sibylline Cloud teleport/export polling adapter
   engine/                     # Plane 5: Transactional push, pull, status orchestrators
     index.ts
     push.ts
@@ -64,6 +68,7 @@ src/
     index.ts
     args.ts                   # Subcommand & flag parser
     config.ts                 # Target/env/config resolver
+    cloud-commands.ts         # login / logout / whoami CLI handlers
     output.ts                 # Text & JSON output formatters
     main.ts                   # CLI runner returning exact exit codes
 rules/ast-grep/               # Static architectural & security rules (severity: error)

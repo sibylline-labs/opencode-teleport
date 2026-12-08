@@ -22,6 +22,10 @@ export const TELEPORT_ERROR_CATALOG = {
   session_not_found: { exitCode: 7, summary: "OpenCode session not found" },
   transport_error: { exitCode: 8, summary: "Remote transport failed" },
   auth_origin_mismatch: { exitCode: 8, summary: "Credential origin mismatch" },
+  auth_required: { exitCode: 2, summary: "Cloud authentication required" },
+  auth_failed: { exitCode: 8, summary: "Cloud authorization failed" },
+  entitlement_required: { exitCode: 4, summary: "Cloud entitlement required or lapsed" },
+  cloud_run_failed: { exitCode: 8, summary: "Cloud teleport run or export failed" },
 } as const satisfies Record<string, TeleportErrorMeta>;
 
 export type TeleportErrorCode = keyof typeof TELEPORT_ERROR_CATALOG;
