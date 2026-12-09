@@ -193,14 +193,27 @@ describe("CloudTransport protocol, polling, pre-flight caps, and error mapping",
     expect(pulled.session.info.id).toBe(SESSION_ID);
   });
 
-  // admits: boundary-io: verifies cloud run failure error_code (specifically model_not_allowed) surfaces in TeleportError reason and message naming the session's model
-  test("surfaces model_not_allowed error_code clearly when cloud refuses an unsupported model", async () => {
+  // admits: boundary-io: verifies cloud push continues polling through 'settling' teardown and surfaces model_not_allowed error_code naming the session's model once terminal
+  test("polls through settling teardown and surfaces model_not_allowed error_code clearly", async () => {
+    let attempts = 0;
     const transport = new CloudTransport({
       apiUrl: API_URL,
       bearerValue: BEARER,
       sleepFn: async () => {},
-      fetchFn: async () =>
-        Response.json({
+      pollIntervalMs: 1,
+      fetchFn: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Response.json({
+            run_id: RUN_ID,
+            session_id: SESSION_ID,
+            status: "settling",
+            attach_url: `${API_URL}/v1/demeter/runs/${RUN_ID}/opencode`,
+            dat_token: null,
+            dat_expires_at: null,
+          });
+        }
+        return Response.json({
           run_id: RUN_ID,
           session_id: SESSION_ID,
           status: "failed",
@@ -208,7 +221,8 @@ describe("CloudTransport protocol, polling, pre-flight caps, and error mapping",
           dat_token: null,
           dat_expires_at: null,
           error_code: "model_not_allowed",
-        }),
+        });
+      },
     });
 
     const bundle: TeleportBundleV1 = {
@@ -224,6 +238,7 @@ describe("CloudTransport protocol, polling, pre-flight caps, and error mapping",
     } catch (e) {
       caught = e;
     }
+    expect(attempts).toBe(2);
     expect(isTeleportError(caught)).toBe(true);
     if (isTeleportError(caught)) {
       expect(caught.code).toBe("cloud_run_failed");

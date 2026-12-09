@@ -31,7 +31,7 @@ import type {
 } from "./types";
 
 const TELEPORT_PATH = "/v1/demeter/runs/teleport";
-const PENDING_STATUSES = new Set(["queued", "forking", "granting"]);
+const PENDING_STATUSES = new Set(["queued", "forking", "granting", "settling"]);
 const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
 const DEFAULT_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
