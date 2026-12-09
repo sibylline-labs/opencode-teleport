@@ -4,6 +4,7 @@ import {
   TeleportError,
   type SessionExportPayload,
   type SessionId,
+  type SessionModelRef,
 } from "../core/index";
 import { buildOriginBoundHeaders, normalizeServerUrl, type OpenCodeServerConfig } from "./auth";
 import { exportSessionViaCli } from "./cli-fallback";
@@ -202,6 +203,20 @@ export class OpenCodeServerClient {
     const data = isRecord(raw) && isRecord(raw["data"]) ? raw["data"] : raw;
     const importedId = isRecord(data) ? data["id"] : undefined;
     return parseSessionId(importedId, "imported session id");
+  }
+
+  async setModel(sessionId: SessionId, model: SessionModelRef, directory: string): Promise<void> {
+    const res = await this.request("POST", `/api/session/${sessionId}/model`, {
+      query: { directory },
+      body: { model },
+    });
+    if (!res.ok) {
+      throw new TeleportError(
+        "opencode_server_error",
+        `Setting model on session ${sessionId} failed with HTTP ${res.status}.`,
+        { sessionId, remoteUrl: this.baseUrl, statusCode: res.status },
+      );
+    }
   }
 
   async callPluginRpc(

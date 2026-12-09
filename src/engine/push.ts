@@ -4,6 +4,7 @@ import {
   abortLocalHandoff,
   beginLocalHandoff,
   commitLocalHandoff,
+  extractSessionModel,
   generateLeaseId,
   generateOpToken,
   parseSessionId,
@@ -88,6 +89,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
 
     // Step 5: Export drained OpenCode V2 session transcript
     const session = await localClient.exportSession(sessionId, localInfo.worktreeRoot);
+    const handoffModel = extractSessionModel(session.info);
 
     const leaseId = generateLeaseId();
     const fromHost = hostname();
@@ -132,6 +134,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
         },
         handoffHeadSha: captured.repo.head_sha,
         handoffFingerprint: captured.fingerprint,
+        ...(handoffModel !== null ? { handoffModel } : {}),
         nowIso: new Date().toISOString(),
       }),
       result: undefined,

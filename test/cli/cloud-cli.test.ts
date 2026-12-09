@@ -39,6 +39,7 @@ afterEach(async () => {
 
 function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
   const sessions = new Map(initial);
+  const modelUpdates: Array<{ sessionId: string; model: unknown }> = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -46,6 +47,16 @@ function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
       const url = new URL(req.url);
       if (req.method === "POST" && /^\/api\/session\/[^/]+\/interrupt$/.test(url.pathname)) {
         return Response.json({ interrupted: false });
+      }
+      const mod = /^\/api\/session\/([^/]+)\/model$/.exec(url.pathname);
+      if (req.method === "POST" && mod) {
+        const body = (await req.json()) as { model?: unknown };
+        modelUpdates.push({ sessionId: mod[1]!, model: body.model });
+        const found = sessions.get(mod[1]!);
+        if (found !== undefined) {
+          sessions.set(mod[1]!, { ...found, info: { ...found.info, model: body.model } });
+        }
+        return new Response(null, { status: 204 });
       }
       if (req.method === "POST" && /^\/api\/experimental\/session\/[^/]+\/wait$/.test(url.pathname)) {
         return new Response(null, { status: 204 });
@@ -69,7 +80,7 @@ function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
     },
   });
   servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, sessions };
+  return { url: `http://127.0.0.1:${server.port}`, sessions, modelUpdates };
 }
 
 async function setupGithubRepo(root: string) {
@@ -112,7 +123,15 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
     writeFileSync(join(local, "app.ts"), "export const n = 2;\n");
 
     const localServer = startMockLocalOpenCode(
-      new Map([[SESSION_ID, { info: { id: SESSION_ID }, messages: [{ id: "m1", role: "user", text: "local turn" }] }]]),
+      new Map([
+        [
+          SESSION_ID,
+          {
+            info: { id: SESSION_ID, model: { id: "gemini-4-neon", providerID: "google", variant: "xhigh" } },
+            messages: [{ id: "m1", role: "user", text: "local turn" }],
+          },
+        ],
+      ]),
     );
 
     let exportCalls = 0;
@@ -161,7 +180,7 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
             worktree_patch: cap.worktree_patch,
             untracked_archive: cap.untracked_archive,
             session: {
-              info: { id: SESSION_ID },
+              info: { id: SESSION_ID, model: { id: "gemini-4-neon", providerID: "opencode", variant: "xhigh" } },
               messages: [
                 ...incoming.session.messages,
                 { id: "m2", role: "assistant", text: "finished in Sibylline Cloud" },
@@ -259,6 +278,7 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
     const lease = readSessionLease(localGitDir, SESSION_ID);
     expect(lease?.state).toBe("handed_off");
     expect(lease?.remote?.runId).toBe(RUN_ID);
+    expect(lease?.handoff_model).toEqual({ id: "gemini-4-neon", providerID: "google", variant: "xhigh" });
 
     // 3. teleport local (auto-resolves the sole handed-off cloud lease without --session!)
     const pullOut: string[] = [];
@@ -273,6 +293,14 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
     expect(readFileSync(join(local, "cloud.ts"), "utf8")).toBe("export const fromCloud = true;\n");
     expect(readFileSync(join(local, "app.ts")).equals(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]))).toBe(true);
     expect(localServer.sessions.get(SESSION_ID)?.messages.length).toBe(2);
+    expect(localServer.sessions.get(SESSION_ID)?.info["model"]).toEqual({
+      id: "gemini-4-neon",
+      providerID: "google",
+      variant: "xhigh",
+    });
+    expect(localServer.modelUpdates).toEqual([
+      { sessionId: SESSION_ID, model: { id: "gemini-4-neon", providerID: "google", variant: "xhigh" } },
+    ]);
     expect(readSessionLease(localGitDir, SESSION_ID)?.state).toBe("local_active");
 
     // 4. Dirty fresh clone refuses teleport pull <runId> BEFORE calling /export!
