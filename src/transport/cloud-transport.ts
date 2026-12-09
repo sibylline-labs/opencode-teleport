@@ -1,5 +1,6 @@
 import {
   DEFAULT_CLOUD_BODY_MAX_BYTES,
+  extractSessionModel,
   parseTeleportBundle,
   TeleportError,
   type RunId,
@@ -174,11 +175,17 @@ export class CloudTransport implements TeleportTransport {
         };
       }
       if (!PENDING_STATUSES.has(reply.status) && reply.status !== "running") {
-        throw new TeleportError(
-          "cloud_run_failed",
-          `Cloud run ${reply.run_id} ended with status '${reply.status}' before becoming attachable.`,
-          { runId: reply.run_id, remoteUrl: this.apiUrl, reason: reply.status },
-        );
+        const reason = reply.error_code ?? reply.status;
+        const model = extractSessionModel(bundle.session.info);
+        const message =
+          reply.error_code === "model_not_allowed"
+            ? `Cloud run ${reply.run_id} refused the session model${model !== null ? ` (${model.providerID}/${model.id})` : ""}: not enabled in the cloud image. Switch to a supported model and retry.`
+            : `Cloud run ${reply.run_id} ended with status '${reply.status}'${reply.error_code ? ` (${reply.error_code})` : ""} before becoming attachable.`;
+        throw new TeleportError("cloud_run_failed", message, {
+          runId: reply.run_id,
+          remoteUrl: this.apiUrl,
+          reason,
+        });
       }
       if (this.nowFn() >= deadline) {
         throw new TeleportError("cloud_run_failed", `Timed out waiting for cloud run ${reply.run_id} to start.`, {

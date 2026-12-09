@@ -192,4 +192,43 @@ describe("CloudTransport protocol, polling, pre-flight caps, and error mapping",
     expect(exportCalls).toBe(3);
     expect(pulled.session.info.id).toBe(SESSION_ID);
   });
+
+  // admits: boundary-io: verifies cloud run failure error_code (specifically model_not_allowed) surfaces in TeleportError reason and message naming the session's model
+  test("surfaces model_not_allowed error_code clearly when cloud refuses an unsupported model", async () => {
+    const transport = new CloudTransport({
+      apiUrl: API_URL,
+      bearerValue: BEARER,
+      sleepFn: async () => {},
+      fetchFn: async () =>
+        Response.json({
+          run_id: RUN_ID,
+          session_id: SESSION_ID,
+          status: "failed",
+          attach_url: `${API_URL}/v1/demeter/runs/${RUN_ID}/opencode`,
+          dat_token: null,
+          dat_expires_at: null,
+          error_code: "model_not_allowed",
+        }),
+    });
+
+    const bundle: TeleportBundleV1 = {
+      ...sampleBundle(),
+      session: {
+        info: { id: SESSION_ID, model: { id: "llama3-local-only", providerID: "ollama" } },
+        messages: [{ id: "m1" }],
+      },
+    };
+    let caught: unknown;
+    try {
+      await transport.pushBundle(bundle);
+    } catch (e) {
+      caught = e;
+    }
+    expect(isTeleportError(caught)).toBe(true);
+    if (isTeleportError(caught)) {
+      expect(caught.code).toBe("cloud_run_failed");
+      expect(caught.details?.reason).toBe("model_not_allowed");
+      expect(caught.message).toContain("ollama/llama3-local-only");
+    }
+  });
 });

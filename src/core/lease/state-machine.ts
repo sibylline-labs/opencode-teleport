@@ -1,4 +1,5 @@
 import { TeleportError } from "../errors/teleport-error";
+import type { SessionModelRef } from "../types/bundle";
 import type { CommitSha, LeaseId, RunId, SessionId } from "../types/ids";
 
 export const LEASE_STORE_VERSION = 1 as const;
@@ -26,6 +27,7 @@ export interface SessionLeaseRecord {
   readonly remote: LeaseRemoteRef | null;
   readonly handoff_head_sha: CommitSha | null;
   readonly handoff_fingerprint: string | null;
+  readonly handoff_model?: SessionModelRef | null;
   readonly updated_at: string;
 }
 
@@ -115,6 +117,7 @@ export function commitLocalHandoff(
     readonly remote: LeaseRemoteRef;
     readonly handoffHeadSha: CommitSha;
     readonly handoffFingerprint: string;
+    readonly handoffModel?: SessionModelRef | null;
     readonly nowIso: string;
   },
 ): SessionLeaseRecord {
@@ -136,6 +139,7 @@ export function commitLocalHandoff(
     remote: input.remote,
     handoff_head_sha: input.handoffHeadSha,
     handoff_fingerprint: input.handoffFingerprint,
+    ...(input.handoffModel != null ? { handoff_model: input.handoffModel } : {}),
     updated_at: input.nowIso,
   };
 }

@@ -35,9 +35,43 @@ export interface LeaseMetadata {
   readonly issued_at: string;
 }
 
+export interface SessionModelRef {
+  readonly id: string;
+  readonly providerID: string;
+  readonly variant?: string;
+}
+
 export interface SessionExportInfo {
   readonly id: SessionId;
   readonly [key: string]: unknown;
+}
+
+export function extractSessionModel(info: SessionExportInfo): SessionModelRef | null {
+  const raw = info["model"];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec["id"] !== "string" || rec["id"].length === 0) return null;
+  if (typeof rec["providerID"] !== "string" || rec["providerID"].length === 0) return null;
+  return {
+    id: rec["id"],
+    providerID: rec["providerID"],
+    ...(typeof rec["variant"] === "string" && rec["variant"].length > 0 ? { variant: rec["variant"] } : {}),
+  };
+}
+
+/** Restore the pre-handoff local provider when cloud remapped the provider for the same model id. */
+export function resolveRestoredModel(
+  prior: SessionModelRef | null | undefined,
+  imported: SessionModelRef | null,
+): SessionModelRef | null {
+  if (prior == null || imported == null) return null;
+  if (imported.id !== prior.id || imported.providerID === prior.providerID) return null;
+  const variant = imported.variant ?? prior.variant;
+  return {
+    id: prior.id,
+    providerID: prior.providerID,
+    ...(variant !== undefined ? { variant } : {}),
+  };
 }
 
 export interface SessionExportPayload {

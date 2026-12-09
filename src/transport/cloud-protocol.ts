@@ -18,6 +18,7 @@ export interface CloudTeleportReply {
   readonly attach_url: string;
   readonly dat_token: string | null;
   readonly dat_expires_at: string | null;
+  readonly error_code?: string | null;
 }
 
 export interface CloudExportReply {
@@ -117,6 +118,7 @@ export function parseTeleportReply(raw: unknown): CloudTeleportReply {
   ) {
     throw new TeleportError("transport_error", "Cloud teleport response missed required fields.");
   }
+  const errorCode = raw["error_code"];
   return {
     run_id: parseRunId(raw["run_id"], "run_id"),
     session_id: parseSessionId(raw["session_id"], "session_id"),
@@ -124,6 +126,7 @@ export function parseTeleportReply(raw: unknown): CloudTeleportReply {
     attach_url: normalizeCloudApiUrl(attachUrl),
     dat_token: datVal,
     dat_expires_at: datExp,
+    ...(typeof errorCode === "string" && errorCode.length > 0 ? { error_code: errorCode } : {}),
   };
 }
 
