@@ -72,6 +72,7 @@ src/
     args.ts                   # Subcommand & flag parser
     config.ts                 # Target/env/config resolver
     cloud-commands.ts         # login / logout / whoami CLI handlers
+    help.ts                   # CLI version, global help, and per-subcommand help text
     output.ts                 # Text & JSON output formatters
     main.ts                   # CLI runner returning exact exit codes
 rules/ast-grep/               # Static architectural & security rules (severity: error)

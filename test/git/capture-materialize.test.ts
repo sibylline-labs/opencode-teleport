@@ -227,4 +227,133 @@ describe("git workspace capture and transactional materialization", () => {
     expect(isTeleportError(caught) && caught.code === "patch_apply_failed").toBe(true);
     expect(readFileSync(join(remote, "keep.txt")).equals(latin1)).toBe(true);
   });
+
+  // admits: boundary-io: proves materialize succeeds when pre-handoff staged, unstaged, binary, and untracked files were committed remotely without git checkout overwrite abort
+  test("materializes remote commits that touch pre-handoff dirty tracked, binary, and untracked files", async () => {
+    const { local, remote } = await createLinkedRepos();
+    const initialPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const editedPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02, 0x03]);
+    writeFileSync(join(local, "README.md"), "# Initial\n");
+    writeFileSync(join(local, "logo.png"), initialPng);
+    await execGit(["add", "README.md", "logo.png"], { cwd: local });
+    await execGit(["commit", "-m", "add readme and logo"], { cwd: local });
+    await execGit(["push", "origin", "main"], { cwd: local });
+    await execGit(["pull", "--ff-only", "origin", "main"], { cwd: remote });
+
+    // Pre-handoff local dirty state: staged app.ts, unstaged README.md, unstaged binary logo.png, untracked notes/todo.txt, and ignored file
+    writeFileSync(join(local, "app.ts"), "export const v = 2;\n");
+    await execGit(["add", "app.ts"], { cwd: local });
+    writeFileSync(join(local, "README.md"), "# Local WIP\n");
+    writeFileSync(join(local, "logo.png"), editedPng);
+    mkdirSync(join(local, "notes"), { recursive: true });
+    writeFileSync(join(local, "notes/todo.txt"), "finish feature\n");
+    writeFileSync(join(local, "ignored.log"), "local ignored stays\n");
+
+    const handoffCap = await captureWorkspace({ cwd: local });
+    const handoffBundle: TeleportBundleV1 = {
+      version: TELEPORT_BUNDLE_VERSION,
+      repo: handoffCap.repo,
+      git_bundle: handoffCap.git_bundle,
+      worktree_patch: handoffCap.worktree_patch,
+      staged_patch: handoffCap.staged_patch,
+      unstaged_patch: handoffCap.unstaged_patch,
+      untracked_archive: handoffCap.untracked_archive,
+      session: { info: { id: parseSessionId("ses_0123456789abcdef") }, messages: [] },
+      lease: { lease_id: generateLeaseId(), from_host: "local", issued_at: new Date().toISOString() },
+    };
+    await materializeWorkspace({ cwd: remote, bundle: handoffBundle });
+
+    // Remote agent commits all pre-handoff dirty tracked, binary, and untracked files, adds another commit, and leaves a new dirty edit
+    await execGit(["add", "app.ts", "README.md", "logo.png", "notes/todo.txt"], { cwd: remote });
+    await execGit(["commit", "-m", "remote commits handoff work"], { cwd: remote });
+    writeFileSync(join(remote, "remote-feature.ts"), "export const remote = true;\n");
+    await execGit(["add", "remote-feature.ts"], { cwd: remote });
+    await execGit(["commit", "-m", "remote follow-up commit"], { cwd: remote });
+    writeFileSync(join(remote, "README.md"), "# Remote Dirty Followup\n");
+    writeFileSync(join(remote, "remote-only.txt"), "new untracked from remote\n");
+
+    const pullCap = await captureWorkspace({ cwd: remote, baseSha: handoffCap.repo.base_sha });
+    const pullBundle: TeleportBundleV1 = {
+      version: TELEPORT_BUNDLE_VERSION,
+      repo: pullCap.repo,
+      git_bundle: pullCap.git_bundle,
+      worktree_patch: pullCap.worktree_patch,
+      staged_patch: pullCap.staged_patch,
+      unstaged_patch: pullCap.unstaged_patch,
+      untracked_archive: pullCap.untracked_archive,
+      session: { info: { id: parseSessionId("ses_0123456789abcdef") }, messages: [] },
+      lease: { lease_id: generateLeaseId(), from_host: "remote", issued_at: new Date().toISOString() },
+    };
+
+    const remoteStatus = (await execGit(["status", "--porcelain=v1", "-uall"], { cwd: remote })).stdout;
+    const mat = await materializeWorkspace({ cwd: local, bundle: pullBundle });
+
+    expect(mat.headSha).toBe(pullCap.repo.head_sha);
+    expect((await execGit(["status", "--porcelain=v1", "-uall"], { cwd: local })).stdout).toBe(remoteStatus);
+    expect(readFileSync(join(local, "app.ts"), "utf8")).toBe("export const v = 2;\n");
+    expect(readFileSync(join(local, "README.md"), "utf8")).toBe("# Remote Dirty Followup\n");
+    expect(readFileSync(join(local, "logo.png")).equals(editedPng)).toBe(true);
+    expect(readFileSync(join(local, "notes/todo.txt"), "utf8")).toBe("finish feature\n");
+    expect(readFileSync(join(local, "remote-feature.ts"), "utf8")).toBe("export const remote = true;\n");
+    expect(readFileSync(join(local, "remote-only.txt"), "utf8")).toBe("new untracked from remote\n");
+    expect(readFileSync(join(local, "ignored.log"), "utf8")).toBe("local ignored stays\n");
+  });
+
+  // admits: boundary-io: proves mid-materialize patch failure restores exact pre-pull staged, unstaged, binary, and untracked state even when incoming HEAD committed those paths
+  test("rolls back to exact pre-pull dirty staged, unstaged, binary, and untracked state if incoming patch fails", async () => {
+    const { local, remote } = await createLinkedRepos();
+    const initialPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const localEditedPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x09]);
+    writeFileSync(join(local, "README.md"), "# Initial\n");
+    writeFileSync(join(local, "logo.png"), initialPng);
+    await execGit(["add", "README.md", "logo.png"], { cwd: local });
+    await execGit(["commit", "-m", "add readme and logo"], { cwd: local });
+    await execGit(["push", "origin", "main"], { cwd: local });
+    await execGit(["pull", "--ff-only", "origin", "main"], { cwd: remote });
+
+    // Local pre-pull dirty state (staged + unstaged + binary + untracked)
+    writeFileSync(join(local, "app.ts"), "export const v = 42;\n");
+    await execGit(["add", "app.ts"], { cwd: local });
+    writeFileSync(join(local, "README.md"), "# Local Pre-Pull Unstaged\n");
+    writeFileSync(join(local, "logo.png"), localEditedPng);
+    mkdirSync(join(local, "notes"), { recursive: true });
+    writeFileSync(join(local, "notes/todo.txt"), "local untracked note\n");
+    const prePullStatus = (await execGit(["status", "--porcelain=v1", "-uall"], { cwd: local })).stdout;
+    const prePullHead = (await inspectRepo(local)).headSha;
+
+    // Remote creates a commit touching those same paths
+    writeFileSync(join(remote, "app.ts"), "export const v = 99;\n");
+    writeFileSync(join(remote, "README.md"), "# Remote Committed\n");
+    mkdirSync(join(remote, "notes"), { recursive: true });
+    writeFileSync(join(remote, "notes/todo.txt"), "remote committed note\n");
+    await execGit(["add", "app.ts", "README.md", "notes/todo.txt"], { cwd: remote });
+    await execGit(["commit", "-m", "remote commit touching same paths"], { cwd: remote });
+    const remoteCap = await captureWorkspace({ cwd: remote });
+
+    const brokenBundle: TeleportBundleV1 = {
+      version: TELEPORT_BUNDLE_VERSION,
+      repo: remoteCap.repo,
+      git_bundle: remoteCap.git_bundle,
+      worktree_patch: "diff --git a/missing.ts b/missing.ts\n--- a/missing.ts\n+++ b/missing.ts\n@@ -1 +1 @@\n-a\n+b\n",
+      staged_patch: "",
+      unstaged_patch: "diff --git a/missing.ts b/missing.ts\n--- a/missing.ts\n+++ b/missing.ts\n@@ -1 +1 @@\n-a\n+b\n",
+      untracked_archive: null,
+      session: { info: { id: parseSessionId("ses_0123456789abcdef") }, messages: [] },
+      lease: { lease_id: generateLeaseId(), from_host: "remote", issued_at: new Date().toISOString() },
+    };
+
+    let caught: unknown;
+    try {
+      await materializeWorkspace({ cwd: local, bundle: brokenBundle });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isTeleportError(caught) && caught.code === "patch_apply_failed").toBe(true);
+    expect((await inspectRepo(local)).headSha).toBe(prePullHead);
+    expect((await execGit(["status", "--porcelain=v1", "-uall"], { cwd: local })).stdout).toBe(prePullStatus);
+    expect(readFileSync(join(local, "app.ts"), "utf8")).toBe("export const v = 42;\n");
+    expect(readFileSync(join(local, "README.md"), "utf8")).toBe("# Local Pre-Pull Unstaged\n");
+    expect(readFileSync(join(local, "logo.png")).equals(localEditedPng)).toBe(true);
+    expect(readFileSync(join(local, "notes/todo.txt"), "utf8")).toBe("local untracked note\n");
+  });
 });

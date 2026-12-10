@@ -231,10 +231,25 @@ export class OpenCodeServerClient {
     });
     const raw: unknown = await res.json().catch(() => null);
     if (!res.ok) {
-      const msg = isRecord(raw) && typeof raw["message"] === "string" ? raw["message"] : `HTTP ${res.status}`;
+      const dataObj = isRecord(raw) && isRecord(raw["data"]) ? raw["data"] : undefined;
+      const reason =
+        isRecord(raw) && typeof raw["code"] === "string"
+          ? raw["code"]
+          : isRecord(raw) && typeof raw["error"] === "string"
+            ? raw["error"]
+            : isRecord(raw) && typeof raw["name"] === "string"
+              ? raw["name"]
+              : undefined;
+      const msg =
+        isRecord(raw) && typeof raw["message"] === "string"
+          ? raw["message"]
+          : dataObj !== undefined && typeof dataObj["message"] === "string"
+            ? dataObj["message"]
+            : reason ?? `HTTP ${res.status}`;
       throw new TeleportError("transport_error", `Plugin RPC ${rpcId}.${method} failed: ${msg}`, {
         remoteUrl: this.baseUrl,
         statusCode: res.status,
+        ...(reason !== undefined ? { reason } : {}),
       });
     }
     if (!isRecord(raw) || !("output" in raw)) {

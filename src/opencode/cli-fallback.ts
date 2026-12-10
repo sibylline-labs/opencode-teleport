@@ -22,6 +22,7 @@ export async function runAttach(options: AttachCommandOptions): Promise<number> 
   const env: Record<string, string | undefined> = { ...process.env };
   if (options.password !== undefined && options.password.length > 0) {
     env["OPENCODE_SERVER_PASSWORD"] = options.password;
+    env["OPENCODE_PASSWORD"] = options.password;
   }
   const proc = Bun.spawn(cmd, {
     stdin: "inherit",
@@ -41,6 +42,7 @@ export async function exportSessionViaCli(
   const env: Record<string, string | undefined> = { ...process.env };
   if (config.password !== undefined && config.password.length > 0) {
     env["OPENCODE_SERVER_PASSWORD"] = config.password;
+    env["OPENCODE_PASSWORD"] = config.password;
   }
 
   const proc = Bun.spawn(["opencode", "session", "export", sessionId, "--server", url], {

@@ -29,7 +29,7 @@ opencode plugin add @sibylline-labs/opencode-teleport
 
 ### 2. Teleport `local -> remote -> local` (CLI)
 
-Set your local and remote `opencode serve` endpoints (`OPENCODE_SERVER_PASSWORD` / `TELEPORT_REMOTE_PASSWORD` if Basic auth is enabled):
+Set your local and remote `opencode serve` endpoints (`OPENCODE_SERVER_PASSWORD` / `OPENCODE_PASSWORD` and `TELEPORT_REMOTE_PASSWORD` if Basic auth is enabled):
 
 ```bash
 export SESSION_ID="ses_..."

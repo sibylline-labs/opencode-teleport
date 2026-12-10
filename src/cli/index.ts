@@ -1,4 +1,4 @@
-export { parseCliArgs, type CliCommand, type ParsedCliArgs } from "./args";
+export { parseCliArgs, type CliCommand, type HelpTopic, type ParsedCliArgs } from "./args";
 export { resolveCloudApiUrl, resolveLocalServerConfig, resolveMaxUntrackedBytes, resolveRemoteTarget } from "./config";
 export { runCli, type CliIo } from "./main";
 export {
@@ -6,6 +6,7 @@ export {
   CLI_VERSION,
   formatCloudLoginResult,
   formatErrorOutput,
+  formatHelpText,
   formatPullResult,
   formatPushResult,
   formatStatusResult,

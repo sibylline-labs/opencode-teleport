@@ -14,9 +14,37 @@ export type CliCommand =
   | "_remote-receive"
   | "_remote-export";
 
+export type HelpTopic =
+  | "login"
+  | "logout"
+  | "whoami"
+  | "cloud"
+  | "local"
+  | "push"
+  | "pull"
+  | "attach"
+  | "status";
+
+const HELP_TOPICS = new Set<HelpTopic>([
+  "login",
+  "logout",
+  "whoami",
+  "cloud",
+  "local",
+  "push",
+  "pull",
+  "attach",
+  "status",
+]);
+
+function asHelpTopic(value: string | undefined): HelpTopic | undefined {
+  return value !== undefined && HELP_TOPICS.has(value as HelpTopic) ? (value as HelpTopic) : undefined;
+}
+
 export interface ParsedCliArgs {
   readonly command: CliCommand;
   readonly invokedAs?: "cloud" | "local";
+  readonly helpTopic?: HelpTopic;
   readonly sessionId?: string;
   readonly runId?: string;
   readonly localDir?: string;
@@ -69,7 +97,20 @@ function parseCommand(raw: string | undefined): { readonly command: CliCommand; 
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const { command, invokedAs } = parseCommand(argv[0]);
-  if (command === "help" || command === "version") {
+  if (command === "help") {
+    const helpTopic = argv[0] === "help" ? asHelpTopic(argv[1]) : undefined;
+    return {
+      command,
+      ...(helpTopic !== undefined ? { helpTopic } : {}),
+      attach: false,
+      noAttach: false,
+      noBrowser: false,
+      force: false,
+      dryRun: false,
+      json: false,
+    };
+  }
+  if (command === "version") {
     return { command, attach: false, noAttach: false, noBrowser: false, force: false, dryRun: false, json: false };
   }
 
@@ -97,7 +138,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "-h" || arg === "--help") {
-      return { command: "help", attach: false, noAttach: false, noBrowser: false, force: false, dryRun: false, json: false };
+      const helpTopic = asHelpTopic(invokedAs ?? command);
+      return {
+        command: "help",
+        ...(invokedAs !== undefined ? { invokedAs } : {}),
+        ...(helpTopic !== undefined ? { helpTopic } : {}),
+        attach: false,
+        noAttach: false,
+        noBrowser: false,
+        force: false,
+        dryRun: false,
+        json: false,
+      };
     }
     switch (arg) {
       case "--session":
