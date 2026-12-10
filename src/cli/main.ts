@@ -18,9 +18,9 @@ import { parseCliArgs } from "./args";
 import { runCloudAuthCommand } from "./cloud-commands";
 import { resolveLocalServerConfig, resolveMaxUntrackedBytes, resolveRemoteTarget } from "./config";
 import {
-  CLI_HELP_TEXT,
   CLI_VERSION,
   formatErrorOutput,
+  formatHelpText,
   formatPullResult,
   formatPushResult,
   formatStatusResult,
@@ -55,7 +55,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     const attachRunner = io.spawnAttach ?? runAttach;
 
     if (args.command === "help") {
-      io.stdout(CLI_HELP_TEXT.trimEnd());
+      io.stdout(formatHelpText(args.helpTopic).trimEnd());
       return 0;
     }
     if (args.command === "version") {

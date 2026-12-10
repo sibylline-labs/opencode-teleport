@@ -1,60 +1,8 @@
-import { readFileSync } from "node:fs";
 import type { BusState } from "../bus/index";
 import { toSafeErrorSummary } from "../core/index";
 import type { TeleportPullResult, TeleportPushResult, TeleportStatusResult } from "../engine/index";
 import type { CloudCredentialSummary } from "../transport/index";
-
-function loadPackageVersion(): string {
-  const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
-  const parsed: unknown = JSON.parse(raw);
-  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-    const version = (parsed as Record<string, unknown>)["version"];
-    if (typeof version === "string" && version.length > 0) return version;
-  }
-  return "0.0.0";
-}
-
-export const CLI_VERSION = loadPackageVersion();
-
-export const CLI_HELP_TEXT = `teleport (v${CLI_VERSION}) — Lossless OpenCode V2 session & workspace teleportation
-
-USAGE
-  teleport <command> [flags]
-
-COMMANDS
-  login           Sign in to Sibylline Cloud via browser device flow (RFC 8628)
-  logout          Remove saved Sibylline Cloud credentials for the target host
-  whoami          Show current Sibylline Cloud login status
-  cloud           Push live session + dirty git workspace to Sibylline Cloud (zero-config)
-  local           Pull handed-off session + git workspace back from cloud or remote server
-  push            Push live session + dirty git workspace to a remote server or cloud
-  pull [runId]    Pull session + git workspace back (by cloud run ID or --session)
-  attach          Attach local OpenCode V2 client to a remote session (--server / --session)
-  status          Show local git state and .git/teleport-leases.json status
-
-FLAGS
-  --session, -s <ses_id>              Explicit OpenCode session ID
-  --run <run_id>                      Explicit Sibylline Cloud run ID (26-char ULID)
-  --dir, -d <path>                    Local repository directory (default: cwd)
-  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD)
-  --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
-  --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
-  --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
-  --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
-  --device <name>                     Device label shown during 'teleport login'
-  --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
-  --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
-  --attach                            Launch opencode --server <remote> --session <id> after push
-  --no-attach                         Skip auto-attach after 'teleport cloud'
-  --no-browser                        Print login URL without opening a browser window
-  --force                             Override single-writer lease or divergence guard
-  --dry-run                           Print attach command without executing
-  --json                              Emit machine-readable JSON output
-  --help, -h                          Show this help message
-  --version, -v                       Show CLI version
-`;
+export { CLI_HELP_TEXT, CLI_VERSION, formatHelpText } from "./help";
 
 const BUS_LINES: Readonly<Record<Exclude<BusState, "none">, string>> = {
   away: "handed over to the cloud session",

@@ -18,7 +18,12 @@ export function createTransport(target: RemoteTarget): TeleportTransport {
 }
 
 export { ByoLocalTransport } from "./byo-local";
-export { ByoRpcTransport, TELEPORT_RPC_ID } from "./byo-rpc";
+export {
+  ByoRpcTransport,
+  DEFAULT_RPC_WARMUP_DELAYS_MS,
+  TELEPORT_RPC_ID,
+  type ByoRpcTransportOptions,
+} from "./byo-rpc";
 export { ByoSshTransport } from "./byo-ssh";
 export {
   DEVICE_CODE_GRANT_TYPE,

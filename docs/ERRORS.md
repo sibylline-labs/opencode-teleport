@@ -75,7 +75,7 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 ## `opencode_server_error`
 - **Exit code**: `7`
 - **Cause**: HTTP request or CLI call to an `opencode serve` instance failed (unreachable, unauthorized, or unexpected response).
-- **Fix**: Verify the server URL, `OPENCODE_SERVER_PASSWORD` / `--password`, and server health via `GET /api/info`.
+- **Fix**: Verify the server URL, `OPENCODE_SERVER_PASSWORD` / `OPENCODE_PASSWORD` / `--password`, and server health via `GET /api/info`.
 
 ## `session_not_found`
 - **Exit code**: `7`

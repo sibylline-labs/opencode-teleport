@@ -61,6 +61,10 @@ export function resolveCloudApiUrl(
   return normalizeCloudApiUrl(raw);
 }
 
+function nonEmpty(value: string | undefined): string | undefined {
+  return value !== undefined && value.length > 0 ? value : undefined;
+}
+
 export function resolveLocalServerConfig(
   args: ParsedCliArgs,
   localDir: string,
@@ -74,10 +78,11 @@ export function resolveLocalServerConfig(
       "Local OpenCode server URL is required. Pass --server <url> or set OPENCODE_SERVER_URL.",
     );
   }
-  const password = args.password ?? env["OPENCODE_SERVER_PASSWORD"];
+  const password =
+    nonEmpty(args.password) ?? nonEmpty(env["OPENCODE_SERVER_PASSWORD"]) ?? nonEmpty(env["OPENCODE_PASSWORD"]);
   return {
     url,
-    ...(password !== undefined && password.length > 0 ? { password } : {}),
+    ...(password !== undefined ? { password } : {}),
   };
 }
 

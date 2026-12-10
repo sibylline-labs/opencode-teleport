@@ -76,10 +76,12 @@ function writeEntries(worktreeRoot: string, entries: readonly TarEntry[]): void 
 }
 
 async function restoreRollbackSnapshot(worktreeRoot: string, snap: RollbackSnapshot): Promise<void> {
+  await execGit(["reset", "--hard", "HEAD"], { cwd: worktreeRoot, allowNonZero: true });
+  await execGit(["clean", "-fd"], { cwd: worktreeRoot, allowNonZero: true });
   if (snap.branch === "HEAD") {
-    await execGit(["checkout", "--detach", snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
+    await execGit(["checkout", "-f", "--detach", snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
   } else {
-    await execGit(["checkout", "-B", snap.branch, snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
+    await execGit(["checkout", "-f", "-B", snap.branch, snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
   }
   await execGit(["reset", "--hard", snap.headSha], { cwd: worktreeRoot, allowNonZero: true });
   await execGit(["clean", "-fd"], { cwd: worktreeRoot, allowNonZero: true });
@@ -171,10 +173,15 @@ export async function materializeWorkspace(options: MaterializeWorkspaceOptions)
       }
     }
 
+    // Clear pre-handoff dirty tracked/untracked state (already captured in rollback)
+    // so checkout never aborts when incoming commits touch those paths.
+    await execGit(["reset", "--hard", "HEAD"], { cwd: info.worktreeRoot });
+    await execGit(["clean", "-fd"], { cwd: info.worktreeRoot });
+
     if (bundle.repo.branch === "HEAD") {
-      await execGit(["checkout", "--detach", bundle.repo.head_sha], { cwd: info.worktreeRoot });
+      await execGit(["checkout", "-f", "--detach", bundle.repo.head_sha], { cwd: info.worktreeRoot });
     } else {
-      await execGit(["checkout", "-B", bundle.repo.branch, bundle.repo.head_sha], { cwd: info.worktreeRoot });
+      await execGit(["checkout", "-f", "-B", bundle.repo.branch, bundle.repo.head_sha], { cwd: info.worktreeRoot });
     }
     await execGit(["reset", "--hard", bundle.repo.head_sha], { cwd: info.worktreeRoot });
     await execGit(["clean", "-fd"], { cwd: info.worktreeRoot });

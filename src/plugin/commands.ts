@@ -137,7 +137,10 @@ export async function executeSlashTeleport(input: {
   try {
     const parsed = parseSlashTeleportArgs(input.text);
     const localUrl = input.options.localServerUrl ?? process.env["OPENCODE_SERVER_URL"];
-    const localPassword = input.options.localServerPassword ?? process.env["OPENCODE_SERVER_PASSWORD"];
+    const localPassword =
+      input.options.localServerPassword ??
+      (process.env["OPENCODE_SERVER_PASSWORD"] || undefined) ??
+      (process.env["OPENCODE_PASSWORD"] || undefined);
 
     if (parsed.action === "status") {
       const status = await teleportStatus({ localDir: input.directory, sessionId: input.sessionId });

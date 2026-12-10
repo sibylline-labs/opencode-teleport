@@ -1,4 +1,5 @@
 import {
+  isTeleportError,
   parseCommitSha,
   parseLeaseId,
   parseTeleportBundle,
@@ -19,17 +20,33 @@ import type {
 } from "./types";
 
 export const TELEPORT_RPC_ID = "opencode-teleport" as const;
+export const DEFAULT_RPC_WARMUP_DELAYS_MS = [150, 250, 400, 600, 800, 800] as const;
+
+export interface ByoRpcTransportOptions {
+  readonly sleepFn?: (ms: number) => Promise<void>;
+  readonly retryDelaysMs?: readonly number[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRpcUnavailableError(err: unknown): err is TeleportError {
+  if (!isTeleportError(err) || err.code !== "transport_error") return false;
+  const status = err.details?.statusCode;
+  if (status !== 400 && status !== 503) return false;
+  if (err.details?.reason === "rpc.unavailable") return true;
+  return /rpc\.unavailable|rpc is unavailable/i.test(err.message);
 }
 
 export class ByoRpcTransport implements TeleportTransport {
   readonly kind = "rpc" as const;
   private readonly target: RemoteTarget;
   private readonly client: OpenCodeServerClient;
+  private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly retryDelaysMs: readonly number[];
 
-  constructor(target: RemoteTarget, client?: OpenCodeServerClient) {
+  constructor(target: RemoteTarget, client?: OpenCodeServerClient, options?: ByoRpcTransportOptions) {
     this.target = target;
     this.client =
       client ??
@@ -38,6 +55,33 @@ export class ByoRpcTransport implements TeleportTransport {
         ...(target.password !== undefined ? { password: target.password } : {}),
         ...(target.username !== undefined ? { username: target.username } : {}),
       });
+    this.sleepFn = options?.sleepFn ?? ((ms) => Bun.sleep(ms));
+    this.retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_RPC_WARMUP_DELAYS_MS;
+  }
+
+  private async callRpcWithWarmup(method: string, input: Record<string, unknown>): Promise<unknown> {
+    let lastError: TeleportError | undefined;
+    for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
+      try {
+        return await this.client.callPluginRpc(TELEPORT_RPC_ID, method, input, this.target.directory);
+      } catch (err) {
+        if (!isRpcUnavailableError(err)) throw err;
+        lastError = err;
+        const delayMs = this.retryDelaysMs[attempt];
+        if (delayMs === undefined) break;
+        await this.sleepFn(delayMs);
+      }
+    }
+    const attempts = this.retryDelaysMs.length + 1;
+    throw new TeleportError(
+      "transport_error",
+      `Plugin RPC ${TELEPORT_RPC_ID}.${method} remained unavailable on ${this.client.baseUrl} after ${attempts} attempts (${lastError?.message ?? "rpc.unavailable"}). Ensure @sibylline-labs/opencode-teleport is configured in the remote opencode.json plugins list for '${this.target.directory}' and retry.`,
+      {
+        remoteUrl: this.client.baseUrl,
+        ...(lastError?.details?.statusCode !== undefined ? { statusCode: lastError.details.statusCode } : {}),
+        reason: "rpc.unavailable",
+      },
+    );
   }
 
   async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {
@@ -45,12 +89,10 @@ export class ByoRpcTransport implements TeleportTransport {
     const sessionId = validated.session.info.id;
 
     // 1. Materialize workspace & acquire remote_active lease via remote plugin RPC
-    const rpcOut = await this.client.callPluginRpc(
-      TELEPORT_RPC_ID,
-      "receive",
-      { bundle: validated, force: options?.force === true },
-      this.target.directory,
-    );
+    const rpcOut = await this.callRpcWithWarmup("receive", {
+      bundle: validated,
+      force: options?.force === true,
+    });
     if (
       !isRecord(rpcOut) ||
       typeof rpcOut["directory"] !== "string" ||
@@ -93,12 +135,7 @@ export class ByoRpcTransport implements TeleportTransport {
       rpcInput["max_untracked_bytes"] = options.limits.maxUntrackedTotalBytes;
     }
 
-    const rpcOut = await this.client.callPluginRpc(
-      TELEPORT_RPC_ID,
-      "export",
-      rpcInput,
-      this.target.directory,
-    );
+    const rpcOut = await this.callRpcWithWarmup("export", rpcInput);
     if (!isRecord(rpcOut)) {
       throw new TeleportError("transport_error", "Remote teleport RPC export returned malformed response.");
     }
@@ -120,7 +157,7 @@ export class ByoRpcTransport implements TeleportTransport {
   }
 
   async remoteStatus(): Promise<RemoteStatusResult> {
-    const rpcOut = await this.client.callPluginRpc(TELEPORT_RPC_ID, "status", {}, this.target.directory);
+    const rpcOut = await this.callRpcWithWarmup("status", {});
     if (
       !isRecord(rpcOut) ||
       typeof rpcOut["directory"] !== "string" ||
