@@ -61,6 +61,7 @@ async function startOpencodeServer(opts: {
   readonly repo: string;
   readonly password: string;
   readonly loadPlugin?: boolean;
+  readonly extraEnv?: Record<string, string>;
 }): Promise<LiveServer> {
   const port = pickFreePort();
   const home = join(opts.root, `oc-${opts.name}`);
@@ -74,7 +75,7 @@ async function startOpencodeServer(opts: {
     );
   }
 
-  const env = {
+  const env: Record<string, string | undefined> = {
     ...process.env,
     XDG_DATA_HOME: join(home, "data"),
     XDG_CONFIG_HOME: join(home, "config"),
@@ -82,7 +83,9 @@ async function startOpencodeServer(opts: {
     XDG_CACHE_HOME: join(home, "cache"),
     OPENCODE_DB: join(home, "data", "opencode.db"),
     OPENCODE_SERVER_PASSWORD: opts.password,
+    ...opts.extraEnv,
   };
+  delete env["OPENCODE_SERVER_URL"];
 
   const proc = Bun.spawn(["opencode", "serve", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: opts.repo,
@@ -305,6 +308,7 @@ describe("live two-server opencode serve round-trip E2E", () => {
         repo: local,
         password: "pw-a",
         loadPlugin: true,
+        extraEnv: { TELEPORT_REMOTE_PASSWORD: "pw-b" },
       });
       const srv2 = await startOpencodeServer({
         root,
@@ -316,32 +320,54 @@ describe("live two-server opencode serve round-trip E2E", () => {
 
       const sid = await createSessionWithTurns(srv1, "Plugin RPC Session", ["echo rpc-turn-1"]);
 
-      // Verify /teleport slash command is registered and executes cleanly
-      const cmdListRes = await fetch(`${srv1.url}/api/command?directory=${encodeURIComponent(local)}`, {
+      // Verify plugin loads with server + tui + rpc features and exposes TeleportRpc.sessions/status
+      const pluginListRes = await fetch(`${srv1.url}/api/plugin?directory=${encodeURIComponent(local)}`, {
         headers: { Authorization: srv1.authHeader },
       });
-      const cmdList = (await cmdListRes.json()) as { data?: Array<{ name: string }> };
-      expect(cmdList.data?.some((c) => c.name === "teleport")).toBe(true);
+      const pluginList = (await pluginListRes.json()) as {
+        data?: Array<{ id: string; features?: { server?: boolean; tui?: boolean; rpc?: boolean }; state?: { status?: string } }>;
+      };
+      const tptPlugin = pluginList.data?.find((p) => p.id === "opencode-teleport");
+      expect(tptPlugin?.state?.status).toBe("active");
+      expect(tptPlugin?.features?.server).toBe(true);
+      expect(tptPlugin?.features?.tui).toBe(true);
+      expect(tptPlugin?.features?.rpc).toBe(true);
 
-      const slashRes = await fetch(`${srv1.url}/api/session/${sid}/command?directory=${encodeURIComponent(local)}`, {
-        method: "POST",
-        headers: { "content-type": "application/json", Authorization: srv1.authHeader },
-        body: JSON.stringify({ name: "teleport", text: "status" }),
-      });
-      expect(slashRes.status).toBe(204);
-      await srv1.client.quiesce(sid, local);
+      const sessionsRpc = (await srv1.client.callPluginRpc(
+        "opencode-teleport",
+        "sessions",
+        { current_session_id: sid },
+        local,
+      )) as { branch: string; dirty_count: number; detached: boolean };
+      expect(sessionsRpc.branch).toBe("main");
+      expect(sessionsRpc.detached).toBe(false);
 
-      // Dirty local workspace & push over pure HTTP Plugin RPC transport
+      // Write a real service.json for srv1 (zero localServerUrl plugin option, zero OPENCODE_SERVER_URL env!)
+      // and prove server-side TeleportRpc.push + TeleportRpc.pull work end-to-end via auto-discovery!
+      const svcDir = join(root, "oc-local-plug", "state", "opencode");
+      mkdirSync(svcDir, { recursive: true });
+      writeFileSync(
+        join(svcDir, "service.json"),
+        JSON.stringify({ url: srv1.url, pid: process.pid, password: srv1.password }),
+      );
+
+      // Dirty local workspace & push over pure HTTP Plugin RPC via server-side TeleportRpc.push (auto-discovering service.json!)
       writeFileSync(join(local, "app.ts"), "export const version = 99;\n");
       writeFileSync(join(local, "rpc-file.txt"), "sent via opencode plugin rpc\n");
 
-      const pushed = await teleportPush({
-        sessionId: sid,
-        localDir: local,
-        localServer: { url: srv1.url, password: srv1.password },
-        remote: { url: srv2.url, password: srv2.password, directory: remote, transport: "rpc" },
-      });
+      const pushed = (await srv1.client.callPluginRpc(
+        "opencode-teleport",
+        "push",
+        {
+          session_id: sid,
+          remote_url: srv2.url,
+          remote_dir: remote,
+          transport: "rpc",
+        },
+        local,
+      )) as { transport: string; session_id: string };
       expect(pushed.transport).toBe("rpc");
+      expect(pushed.session_id).toBe(sid);
       expect(readFileSync(join(remote, "rpc-file.txt"), "utf8")).toBe("sent via opencode plugin rpc\n");
 
       // Split-brain guard 1: OpenCode prompt hook rejects prompt admission on vacated local session

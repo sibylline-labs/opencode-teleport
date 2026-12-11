@@ -55,6 +55,28 @@ async function resolveBaseSha(cwd: string, explicitBaseSha?: CommitSha): Promise
   return parseCommitSha(rootSha, "base_sha");
 }
 
+export async function resolveDefaultOriginBranch(
+  cwd: string,
+): Promise<{ readonly branch: string; readonly sha: CommitSha } | null> {
+  const sym = await execGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, allowNonZero: true });
+  const candidates: string[] = [];
+  if (sym.exitCode === 0 && sym.stdout.trim().startsWith("origin/")) {
+    candidates.push(sym.stdout.trim().slice("origin/".length));
+  }
+  candidates.push("main", "master");
+  for (const branch of candidates) {
+    const rev = await execGit(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`], {
+      cwd,
+      allowNonZero: true,
+    });
+    const sha = rev.stdout.trim();
+    if (rev.exitCode === 0 && sha.length === 40) {
+      return { branch, sha: parseCommitSha(sha, "base_sha") };
+    }
+  }
+  return null;
+}
+
 export async function listUntrackedPaths(cwd: string): Promise<string[]> {
   const res = await execGit(["ls-files", "--others", "--exclude-standard", "-z"], { cwd });
   if (res.stdout.length === 0) return [];

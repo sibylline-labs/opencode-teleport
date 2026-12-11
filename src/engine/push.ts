@@ -19,17 +19,25 @@ import {
 import { captureWorkspace, inspectRepo, mutateSessionLease } from "../git/index";
 import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
 import { createTransport, type RemoteTarget, type TeleportTransport, type TransportKind } from "../transport/index";
+import type { TeleportProgressCallback } from "./progress";
+
+const AUTO_RESUME_PROMPT =
+  "Session teleported seamlessly to this host. Continue your in-progress task from where you left off.";
 
 export interface TeleportPushOptions {
   readonly sessionId: string;
   readonly localDir: string;
   readonly localServer: OpenCodeServerConfig;
   readonly remote: RemoteTarget;
+  readonly clean?: boolean;
+  readonly resume?: boolean;
   readonly force?: boolean;
   readonly limits?: Partial<TeleportLimits>;
   readonly localClient?: OpenCodeServerClient;
+  readonly remoteClient?: OpenCodeServerClient;
   readonly transport?: TeleportTransport;
   readonly bus?: BusHandoff;
+  readonly onProgress?: TeleportProgressCallback;
 }
 
 export interface TeleportPushResult {
@@ -45,6 +53,8 @@ export interface TeleportPushResult {
   readonly attachCommand: readonly string[];
   readonly attachPassword?: string;
   readonly attachExpiresAt?: string;
+  readonly resumed: boolean;
+  readonly clean: boolean;
   /** Where the session's event bus subscriptions ended up; absent when it is on no bus. */
   readonly bus?: BusState;
 }
@@ -54,6 +64,12 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
   const localInfo = await inspectRepo(options.localDir);
   const opToken = generateOpToken();
   const startedIso = new Date().toISOString();
+  const cleanMode = options.clean === true;
+  const emit = (
+    stage: "quiescing" | "packing" | "uploading" | "provisioning" | "resuming" | "completed",
+    message: string,
+    runId?: RunId,
+  ) => options.onProgress?.({ operation: "push", sessionId, stage, message, ...(runId !== undefined ? { runId } : {}) });
 
   // Step 1 (SM1/SM2): atomically mark lease handing_off under O_EXCL lock before I/O
   await mutateSessionLease(localInfo.gitDir, sessionId, (current) => ({
@@ -78,12 +94,20 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     // Step 2: Hold bus events for the cloud session, so none reaches the local copy after its export
     if (bus !== undefined) busState = await bus.pause(sessionId);
 
-    // Step 3: Quiesce local session so all in-flight inbox items drain before export
-    await localClient.quiesce(sessionId, localInfo.worktreeRoot);
+    // Step 3: Check active state & quiesce local session so in-flight inbox items drain before export
+    emit("quiescing", "Quiescing local session…");
+    const wasActive =
+      typeof localClient.isSessionActive === "function"
+        ? await localClient.isSessionActive(sessionId).catch(() => false)
+        : false;
+    const { interrupted } = await localClient.quiesce(sessionId, localInfo.worktreeRoot);
+    const shouldResume = (options.resume ?? true) && (wasActive || interrupted);
 
-    // Step 4: Capture dirty git state & run fail-closed secret/binary/size checks BEFORE network transfer
+    // Step 4: Capture git state (or clean origin baseline) & run fail-closed secret/size checks
+    emit("packing", cleanMode ? "Packing transcript (clean checkout)…" : "Scanning & packing workspace…");
     const captured = await captureWorkspace({
       cwd: localInfo.worktreeRoot,
+      ...(cleanMode ? { clean: true } : {}),
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
     });
 
@@ -111,9 +135,11 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     );
 
     // Step 6: Push bundle to remote target (materialize + session import + remote_active lease)
+    emit("uploading", options.remote.transport === "cloud" ? "Uploading to cloud…" : "Pushing to remote…");
     const pushed = await transport.pushBundle(bundle, {
       ...(options.force !== undefined ? { force: options.force } : {}),
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
+      onStatus: (status, runId) => emit("provisioning", `Cloud sandbox: ${status}…`, runId),
     });
 
     const cloudApiUrl = pushed.cloudApiUrl ?? options.remote.cloudApiUrl;
@@ -135,10 +161,34 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
         handoffHeadSha: captured.repo.head_sha,
         handoffFingerprint: captured.fingerprint,
         ...(handoffModel !== null ? { handoffModel } : {}),
+        workspaceMode: cleanMode ? "clean" : "full",
         nowIso: new Date().toISOString(),
       }),
       result: undefined,
     }));
+
+    // Step 7b: Auto-resume active/interrupted work seamlessly on the remote host
+    let resumed = false;
+    if (shouldResume) {
+      emit("resuming", "Resuming active turn on remote…", pushed.runId);
+      const remotePassword = pushed.attachPassword ?? options.remote.password;
+      const remoteClient =
+        options.remoteClient ??
+        new OpenCodeServerClient({
+          url: pushed.remoteUrl,
+          ...(remotePassword !== undefined ? { password: remotePassword } : {}),
+        });
+      try {
+        await remoteClient.sendPrompt(
+          sessionId,
+          AUTO_RESUME_PROMPT,
+          pushed.remoteDirectory.length > 0 ? pushed.remoteDirectory : undefined,
+        );
+        resumed = true;
+      } catch {
+        resumed = false;
+      }
+    }
 
     result = {
       sessionId,
@@ -153,6 +203,8 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       attachCommand: pushed.attachCommand,
       ...(pushed.attachPassword !== undefined ? { attachPassword: pushed.attachPassword } : {}),
       ...(pushed.attachExpiresAt !== undefined ? { attachExpiresAt: pushed.attachExpiresAt } : {}),
+      resumed,
+      clean: cleanMode,
     };
   } catch (err) {
     if (bus !== undefined && busState !== "none") await bus.resume(sessionId);
@@ -166,5 +218,6 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
 
   // Step 8: This machine keeps the session listed on the bus until the cloud session attaches, so wait for that.
   if (bus !== undefined && busState === "paused") busState = await bus.awaitTaken(sessionId);
+  emit("completed", "Teleport complete.", result.runId);
   return busState === "none" ? result : { ...result, bus: busState };
 }

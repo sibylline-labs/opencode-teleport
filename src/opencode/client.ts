@@ -8,6 +8,7 @@ import {
 } from "../core/index";
 import { buildOriginBoundHeaders, normalizeServerUrl, type OpenCodeServerConfig } from "./auth";
 import { exportSessionViaCli } from "./cli-fallback";
+import { parseActiveSessionIds, parseSessionList, type OpenCodeSessionSummary } from "./sessions";
 
 export interface OpenCodeServerInfo {
   readonly version: string;
@@ -217,6 +218,41 @@ export class OpenCodeServerClient {
         { sessionId, remoteUrl: this.baseUrl, statusCode: res.status },
       );
     }
+  }
+
+  async sendPrompt(sessionId: SessionId, text: string, directory?: string): Promise<void> {
+    const res = await this.request("POST", `/api/session/${sessionId}/prompt`, {
+      ...(directory !== undefined && directory.length > 0 ? { query: { directory } } : {}),
+      body: { text },
+    });
+    if (!res.ok) {
+      throw new TeleportError(
+        "opencode_server_error",
+        `Sending prompt to session ${sessionId} failed with HTTP ${res.status}.`,
+        { sessionId, remoteUrl: this.baseUrl, statusCode: res.status },
+      );
+    }
+  }
+
+  async listActiveSessionIds(): Promise<Set<SessionId>> {
+    const res = await this.request("GET", "/api/session/active");
+    if (!res.ok) return new Set();
+    const raw: unknown = await res.json().catch(() => null);
+    return parseActiveSessionIds(raw);
+  }
+
+  async isSessionActive(sessionId: SessionId): Promise<boolean> {
+    return (await this.listActiveSessionIds()).has(sessionId);
+  }
+
+  async listSessions(limit = 50): Promise<OpenCodeSessionSummary[]> {
+    const [activeIds, res] = await Promise.all([
+      this.listActiveSessionIds(),
+      this.request("GET", "/api/session", { query: { limit: String(limit) } }),
+    ]);
+    if (!res.ok) return [];
+    const raw: unknown = await res.json().catch(() => null);
+    return parseSessionList(raw, activeIds);
   }
 
   async callPluginRpc(

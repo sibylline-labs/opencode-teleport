@@ -1,0 +1,155 @@
+import type { Plugin } from "@opencode/plugin/tui";
+import type { LeaseStoreDocument } from "../core/index";
+import { TeleportRpc } from "./rpc";
+import { resolveActiveSession, type SessionsSnapshot } from "./tui-actions";
+import { dispatchTuiTeleport } from "./tui-menu";
+import { mountTeleportStatusSlot, type HandedOffBadgeState } from "./tui-slot";
+
+export function createTeleportTuiPlugin(): Plugin.Definition {
+  return {
+    id: "opencode-teleport.tui",
+    async setup(context) {
+      const [badgeState, updateBadgeState] = context.storage.memory<HandedOffBadgeState>("leases", {
+        initial: { sessions: {} },
+      });
+
+      const syncLeases = (leases: LeaseStoreDocument) => {
+        updateBadgeState((draft) => {
+          const next: Record<string, { readonly label: string; readonly runId?: string }> = {};
+          for (const [sid, rec] of Object.entries(leases.sessions)) {
+            if (rec.state === "handed_off") {
+              const runTag = rec.remote?.runId !== undefined ? ` · ${rec.remote.runId.slice(-6)}` : "";
+              next[sid] = {
+                label: `cloud${runTag}`,
+                ...(rec.remote?.runId !== undefined ? { runId: rec.remote.runId } : {}),
+              };
+            }
+          }
+          draft.sessions = next;
+        });
+      };
+
+      const rpc = context.client.rpc(TeleportRpc);
+      const stopProgress = rpc.events.on("progress", (event) => {
+        const data = event.data as { readonly message?: string; readonly run_id?: string };
+        if (typeof data?.message !== "string") return;
+        const suffix = typeof data.run_id === "string" ? ` (${data.run_id.slice(-6)})` : "";
+        context.ui.toast.show({
+          title: "Teleport",
+          message: `${data.message}${suffix}`,
+          variant: "info",
+          duration: 5000,
+        });
+      });
+
+      const stopLoginPrompt = rpc.events.on("login_prompt", (event) => {
+        const data = event.data as { readonly verification_uri?: string; readonly user_code?: string };
+        if (typeof data?.user_code !== "string") return;
+        context.ui.toast.show({
+          title: `Sign-in code: ${data.user_code}`,
+          message: typeof data.verification_uri === "string" ? data.verification_uri : "Complete sign-in in your browser.",
+          variant: "info",
+          duration: 15_000,
+        });
+      });
+
+      // Hydrate initial handed-off badges asynchronously without blocking TUI startup
+      void (async () => {
+        try {
+          const { sessionId, location } = resolveActiveSession(context);
+          const snap = (await rpc.sessions(
+            sessionId !== undefined ? { current_session_id: sessionId } : {},
+            location !== undefined ? { location } : undefined,
+          )) as SessionsSnapshot;
+          syncLeases(snap.leases);
+        } catch {
+          // Non-git directory or server still warming up
+        }
+      })();
+
+      const cb = { syncLeases };
+      context.keymap.layer(() => ({
+        mode: "global",
+        priority: 10,
+        commands: [
+          {
+            id: "teleport.slash",
+            title: "Teleport Session",
+            description: "Teleport session & workspace to/from Cloud or remote OpenCode (cloud|local|pull|attach|offload|status|login)",
+            group: "Teleport",
+            palette: true,
+            suggested: true,
+            slash: { name: "teleport", arguments: true },
+            run: async (input) => {
+              await dispatchTuiTeleport(context, input, cb);
+            },
+          },
+          {
+            id: "teleport.cloud",
+            title: "Teleport: Push to Cloud",
+            description: "Push active session and workspace to Sibylline Cloud",
+            group: "Teleport",
+            palette: true,
+            run: async () => {
+              await dispatchTuiTeleport(context, "cloud", cb);
+            },
+          },
+          {
+            id: "teleport.cloud.clean",
+            title: "Teleport: Push Clean (Transcript Only)",
+            description: "Push active session onto clean origin branch (skips dirty local files)",
+            group: "Teleport",
+            palette: true,
+            run: async () => {
+              await dispatchTuiTeleport(context, "cloud --clean", cb);
+            },
+          },
+          {
+            id: "teleport.offload",
+            title: "Teleport: Offload Active Sessions",
+            description: "Batch-offload running local sessions to Sibylline Cloud",
+            group: "Teleport",
+            palette: true,
+            run: async () => {
+              await dispatchTuiTeleport(context, "offload", cb);
+            },
+          },
+          {
+            id: "teleport.pull",
+            title: "Teleport: Pull Back Locally",
+            description: "Pull handed-off session and workspace back to this machine",
+            group: "Teleport",
+            palette: true,
+            run: async () => {
+              await dispatchTuiTeleport(context, "pull", cb);
+            },
+          },
+          {
+            id: "teleport.attach",
+            title: "Teleport: Attach to Cloud Run",
+            description: "Attach to this session's active Cloud or remote run",
+            group: "Teleport",
+            palette: true,
+            run: async () => {
+              await dispatchTuiTeleport(context, "attach", cb);
+            },
+          },
+        ],
+      }));
+
+      const stopSlot = await mountTeleportStatusSlot(context, (sessionID) => {
+        if (sessionID === undefined) return null;
+        const entry = badgeState.sessions[sessionID];
+        return entry !== undefined ? `[${entry.label}]` : null;
+      });
+
+      return () => {
+        stopProgress();
+        stopLoginPrompt();
+        stopSlot();
+      };
+    },
+  };
+}
+
+export default createTeleportTuiPlugin();

@@ -76,7 +76,25 @@ teleport pull \
 
 ### 3. Use Inside OpenCode V2 (`/teleport`)
 
-Add `@sibylline-labs/opencode-teleport` to `opencode.json` on both local and remote `opencode serve` instances for pure HTTP/Tailscale RPC transport:
+Add `@sibylline-labs/opencode-teleport` to `opencode.json` — zero `localServerUrl` or port config needed (it auto-discovers OpenCode V2's running background daemon via `$XDG_STATE_HOME/opencode/service.json`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@sibylline-labs/opencode-teleport"]
+}
+```
+
+The package exports both the server plugin (`.`) and native TUI plugin (`./tui`), so `/teleport` runs natively inside OpenCode's TUI with live progress toasts, interactive menus, and zero LLM turns burned:
+
+- `/teleport` — opens the interactive TUI action picker (push to Cloud, clean-checkout push, offload active local sessions, pull back, re-attach, status, sign in)
+- `/teleport cloud` — pushes this session + dirty workspace to Sibylline Cloud, auto-resumes if mid-turn, and attaches in Rex (or opens a copy/Dash dialog in vanilla OpenCode); add `--clean` for transcript-only on a clean `origin` checkout, `--bg` to stay in background, or `--pause` to hold idle
+- `/teleport offload` — batch-offloads active local sessions to Cloud in background
+- `/teleport pull` (alias: `/teleport local`) — pulls session + workspace back and refreshes the TUI transcript
+- `/teleport attach` — mints a fresh short-lived attach credential and opens the remote session
+- `/teleport status` — shows branch, dirty count, and active cloud/remote leases
+
+For BYO remote `opencode serve` defaults over HTTP/Tailscale RPC, pass optional plugin options:
 
 ```json
 {
@@ -85,7 +103,6 @@ Add `@sibylline-labs/opencode-teleport` to `opencode.json` on both local and rem
     {
       "package": "@sibylline-labs/opencode-teleport",
       "options": {
-        "localServerUrl": "http://127.0.0.1:4096",
         "defaultRemoteUrl": "https://devbox.ts.net:4096",
         "defaultRemoteDir": "/workspace/my-app",
         "defaultTransport": "rpc"
@@ -95,28 +112,27 @@ Add `@sibylline-labs/opencode-teleport` to `opencode.json` on both local and rem
 }
 ```
 
-Inside any OpenCode V2 session:
-
-- `/teleport push --remote https://devbox.ts.net:4096 --remote-dir /workspace/my-app` (alias: `/teleport cloud`)
-- `/teleport pull` (alias: `/teleport local`)
-- `/teleport status`
-
 While a session's lease is `handed_off`, the plugin refuses local prompt admission to prevent accidental split-brain divergence until you pull the session back or pass `--force`.
 
 ## Zero-Config Sibylline Cloud
 
-Want managed cloud sandboxes without running your own `opencode serve`? Sign in once via RFC-8628 device flow and teleport directly to Sibylline Cloud:
+Want managed cloud sandboxes without running your own `opencode serve`? Sign in once via RFC-8628 device flow and teleport directly to Sibylline Cloud (both CLI and plugin auto-discover your running OpenCode daemon via `service.json` and default `--session` to `OPENCODE_SESSION_ID`):
 
 ```bash
 # 1. Authenticate in your browser (stores 0600 host-bound credentials under ~/.config/opencode-teleport/credentials.json)
 teleport login
 
 # 2. Push your live session + dirty git workspace to a managed cloud sandbox and attach
-teleport cloud --session "$SESSION_ID" --server "$LOCAL_SERVER"
+teleport cloud --session "$SESSION_ID"
+# Or push transcript-only onto a clean origin checkout (skips dirty local files):
+teleport cloud --clean --session "$SESSION_ID"
+# Or batch-offload other running local sessions to Cloud in background:
+teleport offload --clean
 
-# 3. Pull commits, dirty edits, and updated transcript back locally (or paste the run ID from Dash)
-teleport local --server "$LOCAL_SERVER"
-teleport pull <run_id> --server "$LOCAL_SERVER"
+# 3. Re-attach anytime (mints a fresh short-lived attach token) or pull back locally
+teleport attach <run_id> --session "$SESSION_ID"
+teleport local
+teleport pull <run_id>
 
 # Check login state or sign out
 teleport whoami

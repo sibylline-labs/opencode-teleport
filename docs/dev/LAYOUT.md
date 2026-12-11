@@ -39,10 +39,12 @@ src/
     capture.ts                # Workspace -> bundle fields capture
     materialize.ts            # Transactional bundle -> workspace restore with rollback
     lease-store.ts            # O_EXCL lockfile + atomic temp-rename .git/teleport-leases.json store
-  opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client
+  opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client & service discovery
     index.ts
     auth.ts                   # Origin-bound Basic auth header builder
-    client.ts                 # Quiesce (interrupt + wait), export, safe replace-import with rollback
+    client.ts                 # Quiesce (interrupt + wait), export, replace-import, active sessions, prompt resume
+    sessions.ts               # Active & session-list payload parsers
+    service-discovery.ts      # Auto-discovery of live $XDG_STATE_HOME/opencode/service.json
     cli-fallback.ts           # CLI export/import fallback & attach command builder
   transport/                  # Plane 4: BYO remote server & Sibylline Cloud transports
     index.ts
@@ -53,20 +55,29 @@ src/
     cloud-credentials.ts      # Host-bound 0600 credential store & Bearer header builder
     cloud-auth.ts             # RFC-8628 device authorization flow (/v1/device/*)
     cloud-protocol.ts         # Cloud error mapping, github.com remote guard, reply parsers
-    cloud-transport.ts        # Sibylline Cloud teleport/export polling adapter
+    cloud-transport.ts        # Sibylline Cloud teleport/export/attach polling adapter
   bus/                        # eris event bus handoff (optional; skipped when eris is absent)
     index.ts
     handoff.ts                # Argv-only `eris bus pause|status|resume` calls with a deadline
-  engine/                     # Plane 5: Transactional push, pull, status orchestrators
+  engine/                     # Plane 5: Transactional push, pull, offload, attach, status orchestrators
     index.ts
-    push.ts
-    pull.ts
+    progress.ts               # Structured progress event types
+    push.ts                   # Push orchestrator (--clean, busy auto-resume, progress events)
+    pull.ts                   # Pull orchestrator (worktree-preserving on clean leases)
+    offload.ts                # Multi-session batch offload & on-demand attach resolution
     status.ts
-  plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC)
+  plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC + native ./tui)
     index.ts
-    rpc.ts                    # Exported via "./rpc" (Rpc.define contract)
-    commands.ts               # /teleport slash command parser & handler
-    server.ts                 # Plugin.define server setup (command, prompt hook, RPC)
+    rpc.ts                    # Exported via "./rpc" (Rpc.define contract & progress events)
+    commands.ts               # /teleport slash argument parser & local server resolver
+    server.ts                 # Plugin.define server setup (prompt lease guard, TeleportRpc)
+    server-handlers.ts        # Server RPC handlers for push, pull, sessions, offload, login
+    tui.ts                    # Exported via "./tui" (native TUI keymap slash & palette plugin)
+    tui-actions.ts            # TUI push/pull actions with auth & clean-checkout recovery dialogs
+    tui-attach.ts             # TUI cloud login & attach actions
+    tui-menu.ts               # TUI interactive /teleport menu & multi-session offload picker
+    tui-handoff.ts            # Secret-free Rex handoff, clipboard copy, Dash link opener
+    tui-slot.ts               # Optional prompt.footer.status cloud lease badge
   cli/                        # Plane 7: Standalone teleport CLI
     index.ts
     args.ts                   # Subcommand & flag parser

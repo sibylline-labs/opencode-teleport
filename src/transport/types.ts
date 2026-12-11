@@ -25,12 +25,14 @@ export interface RemoteTarget {
 export interface PushBundleOptions {
   readonly force?: boolean;
   readonly limits?: Partial<TeleportLimits>;
+  readonly onStatus?: (status: string, runId?: RunId) => void;
 }
 
 export interface PullBundleOptions {
   readonly baseSha?: CommitSha;
   readonly limits?: Partial<TeleportLimits>;
   readonly runId?: RunId;
+  readonly onStatus?: (status: string, runId?: RunId) => void;
 }
 
 export interface PushBundleResult {

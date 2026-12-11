@@ -35,9 +35,7 @@ export const TeleportRpc = Rpc.define({
         required: ["session_id", "directory", "head_sha", "lease_id"],
         additionalProperties: false,
       },
-      errors: {
-        teleport_error: TELEPORT_ERROR_SCHEMA,
-      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
     },
     export: {
       input: {
@@ -64,16 +62,10 @@ export const TeleportRpc = Rpc.define({
         required: ["repo", "git_bundle", "worktree_patch", "untracked_archive", "lease"],
         additionalProperties: false,
       },
-      errors: {
-        teleport_error: TELEPORT_ERROR_SCHEMA,
-      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
     },
     status: {
-      input: {
-        type: "object",
-        properties: {},
-        additionalProperties: false,
-      },
+      input: { type: "object", properties: {}, additionalProperties: false },
       output: {
         type: "object",
         properties: {
@@ -86,10 +78,199 @@ export const TeleportRpc = Rpc.define({
         required: ["directory", "branch", "head_sha", "dirty_count", "leases"],
         additionalProperties: false,
       },
-      errors: {
-        teleport_error: TELEPORT_ERROR_SCHEMA,
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+    push: {
+      input: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          invoked_as: { type: "string" },
+          clean: { type: "boolean" },
+          resume: { type: "boolean" },
+          force: { type: "boolean" },
+          remote_url: { type: "string" },
+          remote_dir: { type: "string" },
+          cloud_url: { type: "string" },
+          ssh_host: { type: "string" },
+          transport: { type: "string" },
+        },
+        required: ["session_id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          run_id: { type: "string" },
+          lease_id: { type: "string" },
+          branch: { type: "string" },
+          head_sha: { type: "string" },
+          remote_url: { type: "string" },
+          remote_directory: { type: "string" },
+          transport: { type: "string" },
+          attach_command: { type: "array", items: { type: "string" } },
+          attach_expires_at: { type: "string" },
+          resumed: { type: "boolean" },
+          clean: { type: "boolean" },
+          bus: { type: "string" },
+        },
+        required: [
+          "session_id",
+          "lease_id",
+          "branch",
+          "head_sha",
+          "remote_url",
+          "remote_directory",
+          "transport",
+          "attach_command",
+          "resumed",
+          "clean",
+        ],
+        additionalProperties: false,
+      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+    pull: {
+      input: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          run_id: { type: "string" },
+          clean: { type: "boolean" },
+          force: { type: "boolean" },
+          remote_url: { type: "string" },
+          remote_dir: { type: "string" },
+          cloud_url: { type: "string" },
+          ssh_host: { type: "string" },
+          transport: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          run_id: { type: "string" },
+          lease_id: { type: "string" },
+          branch: { type: "string" },
+          head_sha: { type: "string" },
+          message_count: { type: "number" },
+          clean: { type: "boolean" },
+          bus: { type: "string" },
+        },
+        required: ["session_id", "lease_id", "branch", "head_sha", "message_count", "clean"],
+        additionalProperties: false,
+      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+    sessions: {
+      input: {
+        type: "object",
+        properties: {
+          current_session_id: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          directory: { type: "string" },
+          branch: { type: "string" },
+          head_sha: { type: "string" },
+          dirty_count: { type: "number" },
+          detached: { type: "boolean" },
+          cloud_authenticated: { type: "boolean" },
+          cloud_api_url: { type: "string" },
+          leases: { type: "object" },
+          sessions: { type: "array", items: { type: "object" } },
+        },
+        required: [
+          "directory",
+          "branch",
+          "head_sha",
+          "dirty_count",
+          "detached",
+          "cloud_authenticated",
+          "cloud_api_url",
+          "leases",
+          "sessions",
+        ],
+        additionalProperties: false,
+      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+    offload: {
+      input: {
+        type: "object",
+        properties: {
+          session_ids: { type: "array", items: { type: "string" } },
+          clean: { type: "boolean" },
+          resume: { type: "boolean" },
+          force: { type: "boolean" },
+          cloud_url: { type: "string" },
+        },
+        required: ["session_ids"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          succeeded: { type: "array", items: { type: "object" } },
+          failed: { type: "array", items: { type: "object" } },
+        },
+        required: ["succeeded", "failed"],
+        additionalProperties: false,
+      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+    login: {
+      input: {
+        type: "object",
+        properties: {
+          cloud_url: { type: "string" },
+          device_name: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          api_url: { type: "string" },
+          name: { type: "string" },
+          expires_at: { type: "string" },
+        },
+        required: ["api_url"],
+        additionalProperties: false,
+      },
+      errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
+    },
+  },
+  events: {
+    progress: {
+      schema: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          operation: { type: "string" },
+          stage: { type: "string" },
+          message: { type: "string" },
+          run_id: { type: "string" },
+        },
+        required: ["session_id", "operation", "stage", "message"],
+        additionalProperties: false,
+      },
+    },
+    login_prompt: {
+      schema: {
+        type: "object",
+        properties: {
+          verification_uri: { type: "string" },
+          user_code: { type: "string" },
+        },
+        required: ["verification_uri", "user_code"],
+        additionalProperties: false,
       },
     },
   },
-  events: {},
 });

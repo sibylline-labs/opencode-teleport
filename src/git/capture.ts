@@ -1,35 +1,17 @@
 import { randomUUID } from "node:crypto";
 import {
-  closeSync,
-  constants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  writeSync,
+  closeSync, constants, existsSync, lstatSync, mkdirSync, openSync,
+  readFileSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  assertNoSecrets,
-  isBinaryContent,
-  packUntrackedFiles,
-  resolveTeleportLimits,
-  scanFilenameForSecrets,
-  scanPatchAdditions,
-  scanTextForSecrets,
-  TeleportError,
-  type CommitSha,
-  type RejectedSecretItem,
-  type RepoSnapshot,
-  type TeleportLimits,
+  assertNoSecrets, isBinaryContent, packUntrackedFiles, resolveTeleportLimits,
+  scanFilenameForSecrets, scanPatchAdditions, scanTextForSecrets, TeleportError,
+  type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
 } from "../core/index";
 import { execGit } from "./exec";
-import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths } from "./inspect";
+import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths, resolveDefaultOriginBranch } from "./inspect";
 
 const DIFF_BASE_ARGS = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"] as const;
 const ATTRS_LOCK_FILENAME = "teleport-attrs.lock";
@@ -40,6 +22,7 @@ const ATTRS_STALE_LOCK_AGE_MS = 30_000;
 export interface CaptureWorkspaceOptions {
   readonly cwd: string;
   readonly baseSha?: CommitSha;
+  readonly clean?: boolean;
   readonly limits?: Partial<TeleportLimits>;
 }
 
@@ -194,6 +177,31 @@ async function createGitBundleBase64(
 export async function captureWorkspace(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
   const limits = resolveTeleportLimits(options.limits);
   const info = await inspectRepo(options.cwd, options.baseSha);
+
+  if (options.clean) {
+    const originDefault = await resolveDefaultOriginBranch(info.worktreeRoot);
+    const branch =
+      info.branch !== "HEAD" ? info.branch : (originDefault?.branch ?? "main");
+    const cleanSha =
+      info.branch === "HEAD" && originDefault !== null ? originDefault.sha : info.baseSha;
+    const fingerprint = await computeWorkspaceFingerprint(info.worktreeRoot);
+    return {
+      gitDir: info.gitDir,
+      worktreeRoot: info.worktreeRoot,
+      repo: {
+        remote_url: info.remoteUrl,
+        branch,
+        base_sha: cleanSha,
+        head_sha: cleanSha,
+      },
+      git_bundle: null,
+      worktree_patch: "",
+      staged_patch: "",
+      unstaged_patch: "",
+      untracked_archive: null,
+      fingerprint,
+    };
+  }
 
   const [worktreePatchRes, stagedPatchRes, unstagedPatchRes] = await Promise.all([
     execGit([...DIFF_BASE_ARGS, "HEAD"], { cwd: info.worktreeRoot }),

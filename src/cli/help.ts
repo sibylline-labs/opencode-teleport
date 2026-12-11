@@ -22,19 +22,20 @@ COMMANDS
   login           Sign in to Sibylline Cloud via browser device flow (RFC 8628)
   logout          Remove saved Sibylline Cloud credentials for the target host
   whoami          Show current Sibylline Cloud login status
-  cloud           Push live session + dirty git workspace to Sibylline Cloud (zero-config)
-  local           Pull handed-off session + git workspace back from cloud or remote server
+  cloud           Push live session + workspace to Sibylline Cloud (zero-config)
+  local           Pull handed-off session + workspace back from cloud or remote server
   push            Push live session + dirty git workspace to a remote server or cloud
   pull [runId]    Pull session + git workspace back (by cloud run ID or --session)
-  attach          Attach local OpenCode V2 client to a remote session (--server / --session)
+  attach [runId]  Attach local OpenCode V2 client to a cloud run or remote session
+  offload         Batch-offload active local sessions to Sibylline Cloud in background
   status          Show local git state and .git/teleport-leases.json status
 
 FLAGS
-  --session, -s <ses_id>              Explicit OpenCode session ID
+  --session, -s <ses_id>              OpenCode session ID (defaults to OPENCODE_SESSION_ID)
   --run <run_id>                      Explicit Sibylline Cloud run ID (26-char ULID)
   --dir, -d <path>                    Local repository directory (default: cwd)
-  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD / OPENCODE_PASSWORD)
+  --server <url>                      Local server URL (auto-discovers service.json by default)
+  --password <pw>                     Local server password (auto-discovers service.json by default)
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
@@ -43,8 +44,11 @@ FLAGS
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
+  --clean, --session-only             Transcript-only push/pull on clean origin branch (skip dirty files)
+  --bg, --detach, --no-attach         Skip auto-attach after push/cloud
+  --pause, --no-resume                Keep remote session idle instead of auto-resuming active turns
+  --all, --all-active                 Offload all active local sessions
   --attach                            Launch opencode --server <remote> --session <id> after push
-  --no-attach                         Skip auto-attach after 'teleport cloud'
   --no-browser                        Print login URL without opening a browser window
   --force                             Override single-writer lease or divergence guard
   --dry-run                           Print attach command without executing
@@ -86,25 +90,27 @@ FLAGS
   --json                     Emit machine-readable JSON output
   --help, -h                 Show help for whoami`,
 
-  cloud: `teleport cloud — Push live session + dirty git workspace to Sibylline Cloud
+  cloud: `teleport cloud — Push live session + workspace to Sibylline Cloud
 
 USAGE
-  teleport cloud --session <ses_id> [flags]
+  teleport cloud [--session <ses_id>] [flags]
 
 FLAGS
-  --session, -s <ses_id>       Explicit OpenCode session ID
+  --session, -s <ses_id>       OpenCode session ID (defaults to OPENCODE_SESSION_ID)
   --dir, -d <path>             Local repository directory (default: cwd)
-  --server <url>               Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>              Local server Basic auth password (or OPENCODE_SERVER_PASSWORD / OPENCODE_PASSWORD)
+  --server <url>               Local opencode serve URL (auto-discovers service.json)
+  --password <pw>              Local server password (auto-discovers service.json)
   --url, --cloud-url <url>     Sibylline Cloud API URL (default: https://api.sibylline.group)
   --max-untracked-bytes <n>    Override max untracked archive byte cap (default: 10 MiB)
+  --clean, --session-only      Clone clean origin branch + transcript only (skip dirty local files)
+  --bg, --detach, --no-attach  Skip auto-attach after 'teleport cloud'
+  --pause, --no-resume         Do not auto-resume an active turn on the remote host
   --attach                     Launch opencode --server <remote> --session <id> after push
-  --no-attach                  Skip auto-attach after 'teleport cloud'
   --force                      Override single-writer lease or divergence guard
   --json                       Emit machine-readable JSON output
   --help, -h                   Show help for cloud`,
 
-  local: `teleport local — Pull handed-off session + git workspace back from cloud or remote server
+  local: `teleport local — Pull handed-off session + workspace back from cloud or remote server
 
 USAGE
   teleport local [runId] [flags]
@@ -113,15 +119,15 @@ FLAGS
   --session, -s <ses_id>              Explicit OpenCode session ID
   --run <run_id>                      Explicit Sibylline Cloud run ID (26-char ULID)
   --dir, -d <path>                    Local repository directory (default: cwd)
-  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD / OPENCODE_PASSWORD)
+  --server <url>                      Local opencode serve URL (auto-discovers service.json)
+  --password <pw>                     Local server password (auto-discovers service.json)
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
-  --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
+  --clean, --session-only             Import transcript only without modifying local working tree
   --force                             Override single-writer lease or divergence guard
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for local`,
@@ -129,13 +135,13 @@ FLAGS
   push: `teleport push — Push live session + dirty git workspace to a remote server or cloud
 
 USAGE
-  teleport push --session <ses_id> [flags]
+  teleport push [--session <ses_id>] [flags]
 
 FLAGS
-  --session, -s <ses_id>              Explicit OpenCode session ID
+  --session, -s <ses_id>              OpenCode session ID (defaults to OPENCODE_SESSION_ID)
   --dir, -d <path>                    Local repository directory (default: cwd)
-  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD / OPENCODE_PASSWORD)
+  --server <url>                      Local opencode serve URL (auto-discovers service.json)
+  --password <pw>                     Local server password (auto-discovers service.json)
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
@@ -143,8 +149,10 @@ FLAGS
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
+  --clean, --session-only             Transcript-only push on clean origin branch
+  --bg, --detach, --no-attach         Skip auto-attach when pushing to cloud
+  --pause, --no-resume                Keep remote session idle instead of auto-resuming
   --attach                            Launch opencode --server <remote> --session <id> after push
-  --no-attach                         Skip auto-attach when pushing to cloud
   --force                             Override single-writer lease or divergence guard
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for push`,
@@ -158,34 +166,52 @@ FLAGS
   --session, -s <ses_id>              Explicit OpenCode session ID
   --run <run_id>                      Explicit Sibylline Cloud run ID (26-char ULID)
   --dir, -d <path>                    Local repository directory (default: cwd)
-  --server <url>                      Local opencode serve URL (or OPENCODE_SERVER_URL)
-  --password <pw>                     Local server Basic auth password (or OPENCODE_SERVER_PASSWORD / OPENCODE_PASSWORD)
+  --server <url>                      Local opencode serve URL (auto-discovers service.json)
+  --password <pw>                     Local server password (auto-discovers service.json)
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
-  --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
+  --clean, --session-only             Import transcript only without touching local git worktree
   --force                             Override single-writer lease or divergence guard
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for pull`,
 
-  attach: `teleport attach — Attach local OpenCode V2 client to a remote session
+  attach: `teleport attach — Attach local OpenCode V2 client to a cloud run or remote session
 
 USAGE
-  teleport attach --session <ses_id> --remote <url> [flags]
+  teleport attach [runId] [--session <ses_id>] [flags]
 
 FLAGS
   --session, -s <ses_id>              Explicit OpenCode session ID
+  --run <run_id>                      Sibylline Cloud run ID (mints fresh attach token automatically)
+  --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
-  --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --dir, -d <path>                    Local repository directory (default: cwd)
   --dry-run                           Print attach command without executing
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for attach`,
+
+  offload: `teleport offload — Batch-offload active local sessions to Sibylline Cloud in background
+
+USAGE
+  teleport offload [--all-active | --session <ses_id> ...] [flags]
+
+FLAGS
+  --session, -s <ses_id>       Session ID to offload (repeatable; defaults to other active sessions)
+  --all, --all-active          Include all active sessions (including current)
+  --clean, --session-only      Clone clean origin branch + transcript only (skip dirty local files)
+  --pause, --no-resume         Do not auto-resume active turns on the remote host
+  --dir, -d <path>             Local repository directory (default: cwd)
+  --server <url>               Local opencode serve URL (auto-discovers service.json)
+  --url, --cloud-url <url>     Sibylline Cloud API URL (default: https://api.sibylline.group)
+  --force                      Override existing single-writer leases
+  --json                       Emit machine-readable JSON output
+  --help, -h                   Show help for offload`,
 
   status: `teleport status — Show local git state and .git/teleport-leases.json status
 

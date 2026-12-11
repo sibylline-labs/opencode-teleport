@@ -18,8 +18,10 @@ import {
 import {
   assertCloudGithubRemote,
   mapCloudProblem,
+  parseAttachReply,
   parseExportReply,
   parseTeleportReply,
+  type CloudAttachReply,
 } from "./cloud-protocol";
 import type {
   PullBundleOptions,
@@ -124,7 +126,7 @@ export class CloudTransport implements TeleportTransport {
     return parsed;
   }
 
-  async pushBundle(bundle: TeleportBundleV1, _options?: PushBundleOptions): Promise<PushBundleResult> {
+  async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {
     assertCloudGithubRemote(bundle.repo.remote_url);
     const wireBody = JSON.stringify({
       version: bundle.version,
@@ -145,6 +147,7 @@ export class CloudTransport implements TeleportTransport {
     }
 
     const deadline = this.nowFn() + this.pollTimeoutMs;
+    let lastStatus: string | undefined;
     while (true) {
       let raw: unknown;
       try {
@@ -159,6 +162,10 @@ export class CloudTransport implements TeleportTransport {
       }
 
       const reply = parseTeleportReply(raw);
+      if (reply.status !== lastStatus) {
+        lastStatus = reply.status;
+        options?.onStatus?.(reply.status, reply.run_id);
+      }
       if (reply.status === "running" && reply.dat_token !== null) {
         return {
           sessionId: reply.session_id,
@@ -215,6 +222,7 @@ export class CloudTransport implements TeleportTransport {
       }
 
       const reply = parseExportReply(raw);
+      options?.onStatus?.(reply.status, reply.run_id);
       if (reply.bundle !== null) {
         return parseTeleportBundle(reply.bundle, options?.limits);
       }
@@ -227,6 +235,12 @@ export class CloudTransport implements TeleportTransport {
       }
       await this.sleepFn(this.pollIntervalMs);
     }
+  }
+
+  /** Mints a fresh short-lived attach credential for an active cloud run via `POST /v1/demeter/runs/:id/attach`. */
+  async mintAttachToken(runId: RunId): Promise<CloudAttachReply> {
+    const raw = await this.postJson(`/v1/demeter/runs/${runId}/attach`, undefined, runId);
+    return parseAttachReply(raw, this.apiUrl, runId);
   }
 
   async pullBundle(_sessionId: SessionId, options?: PullBundleOptions): Promise<TeleportBundleV1> {
