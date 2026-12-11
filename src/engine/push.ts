@@ -174,11 +174,31 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     );
 
     // Step 6: Push bundle to remote target (materialize + session import + remote_active lease)
-    emit("uploading", options.remote.transport === "cloud" ? "Uploading to cloud…" : "Pushing to remote…");
+    const uploadMb = (Buffer.byteLength(JSON.stringify(bundle), "utf8") / (1024 * 1024)).toFixed(1);
+    emit(
+      "uploading",
+      options.remote.transport === "cloud" ? `Uploading bundle (${uploadMb} MiB) to Cloud…` : "Pushing to remote…",
+    );
+    const cloudStatusMessage = (status: string): string => {
+      switch (status) {
+        case "queued":
+          return "Cloud sandbox queued…";
+        case "forking":
+          return "Forking warm cloud sandbox…";
+        case "granting":
+          return "Hydrating repo & importing transcript…";
+        case "settling":
+          return "Finalizing cloud sandbox…";
+        case "running":
+          return "Cloud sandbox ready!";
+        default:
+          return `Cloud sandbox: ${status}…`;
+      }
+    };
     const pushed = await transport.pushBundle(bundle, {
       ...(options.force !== undefined ? { force: options.force } : {}),
       ...(options.limits !== undefined ? { limits: options.limits } : {}),
-      onStatus: (status, runId) => emit("provisioning", `Cloud sandbox: ${status}…`, runId),
+      onStatus: (status, runId) => emit("provisioning", cloudStatusMessage(status), runId),
     });
 
     const cloudApiUrl = pushed.cloudApiUrl ?? options.remote.cloudApiUrl;
