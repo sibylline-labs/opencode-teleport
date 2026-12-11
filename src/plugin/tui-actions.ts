@@ -193,7 +193,9 @@ export async function runPushAction(
       }
       return;
     }
-    if (!parsed.clean && (e.code === "secret_detected" || e.code === "size_limit_exceeded")) {
+    const isSessionOnlyFailure =
+      e.message.includes("session transcript") || e.message.includes("(session:");
+    if (!parsed.clean && !isSessionOnlyFailure && (e.code === "secret_detected" || e.code === "size_limit_exceeded")) {
       const retryClean = await context.ui.dialog.confirm({
         title: e.code === "secret_detected" ? "Local secret blocked dirty push" : "Dirty workspace exceeds 16 MiB",
         message: `${e.message}\n\nRetry with clean checkout (transcript only, skips local dirty files)?`,

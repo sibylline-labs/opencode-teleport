@@ -139,10 +139,20 @@ export class CloudTransport implements TeleportTransport {
     });
     const bodyBytes = Buffer.byteLength(wireBody, "utf8");
     if (bodyBytes > DEFAULT_CLOUD_BODY_MAX_BYTES) {
+      const sessionBytes = Buffer.byteLength(JSON.stringify(bundle.session), "utf8");
+      const workspaceBytes = Math.max(0, bodyBytes - sessionBytes);
+      const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
+      if (workspaceBytes <= 1024 * 1024) {
+        throw new TeleportError(
+          "size_limit_exceeded",
+          `Cloud teleport session transcript (${mb(sessionBytes)} MiB) exceeds 16 MiB limit. Run /compact in OpenCode and retry.`,
+          { bytes: bodyBytes, limitBytes: DEFAULT_CLOUD_BODY_MAX_BYTES, reason: "cloud_session_size" },
+        );
+      }
       throw new TeleportError(
         "size_limit_exceeded",
-        `Cloud teleport bundle (${bodyBytes} bytes) exceeds 16 MiB limit.`,
-        { bytes: bodyBytes, limitBytes: DEFAULT_CLOUD_BODY_MAX_BYTES, reason: "cloud_bundle" },
+        `Cloud teleport bundle (${mb(bodyBytes)} MiB: workspace ${mb(workspaceBytes)} MiB, session ${mb(sessionBytes)} MiB) exceeds 16 MiB limit.`,
+        { bytes: bodyBytes, limitBytes: DEFAULT_CLOUD_BODY_MAX_BYTES, reason: "cloud_workspace_size" },
       );
     }
 

@@ -73,6 +73,9 @@ function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
       }
       if (req.method === "POST" && url.pathname === "/api/experimental/session/import") {
         const payload = (await req.json()) as SessionExportPayload;
+        if (sessions.has(payload.info.id)) {
+          return Response.json({ _tag: "ConflictError", message: "Session already exists" }, { status: 409 });
+        }
         sessions.set(payload.info.id, payload);
         return Response.json({ data: { id: payload.info.id } });
       }
@@ -407,5 +410,133 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
     });
     expect(ambigCode).toBe(2);
     expect(ambigErr.join("\n")).toContain("Multiple handed-off sessions");
+  });
+
+  // admits: integration: proves an oversized (>17 MiB) multi-compaction session with an embedded token on detached HEAD trims to keepID on cloud push, redacts credentials, and losslessly stitches pre-compaction history on pull
+  test("trims >16 MiB compacted session on cloud push, redacts tokens, normalizes detached HEAD, and stitches history back on pull", async () => {
+    const root = makeTempDir("tpt-cloud-trim-");
+    const { local } = await setupGithubRepo(root);
+    // Detach HEAD to match a stale detached checkout
+    await execGit(["checkout", "--detach", "HEAD"], { cwd: local });
+
+    const leakedTok = ["sib", "_", "0123456789abcdefghijklmnopqrstuvwxyz"].join("");
+    const bigChunk = "A".repeat(4 * 1024 * 1024);
+    const initialMessages: Record<string, unknown>[] = [
+      { id: "msg_old_1", type: "user", text: bigChunk },
+      { id: "msg_old_2", type: "assistant", text: bigChunk },
+      { id: "msg_old_3", type: "user", text: bigChunk },
+      { id: "msg_old_4", type: "assistant", text: bigChunk },
+      { id: "msg_old_5", type: "user", text: bigChunk }, // >20 MiB total before keepID
+      { id: "msg_keep", type: "assistant", text: `Recent context mentioning ${leakedTok}` },
+      {
+        id: "msg_comp",
+        type: "compaction",
+        status: "completed",
+        metadata: { keepID: "msg_keep" },
+        summary: "Compacted summary of earlier work",
+      },
+      { id: "msg_live", type: "user", text: "Continue in cloud" },
+    ];
+    const localServer = startMockLocalOpenCode(
+      new Map([[SESSION_ID, { info: { id: SESSION_ID }, messages: initialMessages }]]),
+    );
+
+    let pushedBodyBytes = 0;
+    let pushedBranch = "";
+    let pushedBundle: Record<string, unknown> | null = null;
+    const cloudSrv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/v1/demeter/runs/teleport") {
+          const raw = await req.text();
+          pushedBodyBytes = Buffer.byteLength(raw, "utf8");
+          pushedBundle = JSON.parse(raw) as Record<string, unknown>;
+          pushedBranch = ((pushedBundle["repo"] as Record<string, unknown>)["branch"] as string) ?? "";
+          return Response.json(
+            {
+              run_id: RUN_ID,
+              session_id: SESSION_ID,
+              status: "running",
+              attach_url: `${url.origin}/v1/demeter/runs/${RUN_ID}/opencode`,
+              dat_token: DAT_TOKEN,
+              dat_expires_at: "2030-01-01T00:00:00.000Z",
+            },
+            { status: 201 },
+          );
+        }
+        if (req.method === "POST" && url.pathname === `/v1/demeter/runs/${RUN_ID}/export`) {
+          const pushedSess = pushedBundle!["session"] as {
+            info: Record<string, unknown>;
+            messages: Record<string, unknown>[];
+          };
+          return Response.json({
+            run_id: RUN_ID,
+            status: "completed",
+            bundle: {
+              ...pushedBundle,
+              session: {
+                info: pushedSess.info,
+                messages: [
+                  ...pushedSess.messages,
+                  { id: "msg_cloud_reply", type: "assistant", text: "Finished cloud turn!" },
+                ],
+              },
+              lease: { lease_id: "tpt_cloud_ret_01", from_host: "demeter", issued_at: "2026-12-11T07:00:00.000Z" },
+            },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(cloudSrv);
+    const cloudUrl = `http://127.0.0.1:${cloudSrv.port}`;
+
+    // Push dirty detached HEAD with >20 MiB transcript
+    const pushErr: string[] = [];
+    const pushCode = await runCli(
+      ["cloud", "--session", SESSION_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--no-attach"],
+      {
+        stdout: () => {},
+        stderr: (l) => pushErr.push(l),
+        env: { TELEPORT_CLOUD_TOKEN: BEARER },
+        sleepFn: async () => {},
+      },
+    );
+    expect([pushCode, pushErr]).toEqual([0, []]);
+    // Wire payload was trimmed well under 16 MiB and credential was redacted before upload
+    expect(pushedBodyBytes).toBeLessThan(1024 * 1024);
+    expect(pushedBranch).toMatch(/^teleport\/detached-[0-9a-f]{8}$/);
+    const wireJson = JSON.stringify(pushedBundle);
+    expect(wireJson).not.toContain(leakedTok);
+    expect(wireJson).toContain("[REDACTED]");
+    const pushedMsgs = (pushedBundle!["session"] as { messages: Record<string, unknown>[] }).messages;
+    expect(pushedMsgs.map((m) => m["id"])).toEqual(["msg_keep", "msg_comp", "msg_live"]);
+
+    // Pull back locally: all 5 pre-compaction local messages are stitched back ahead of cloud turns!
+    const pullErr: string[] = [];
+    const pullCode = await runCli(
+      ["local", "--clean", "--dir", local, "--server", localServer.url],
+      {
+        stdout: () => {},
+        stderr: (l) => pullErr.push(l),
+        env: { TELEPORT_CLOUD_TOKEN: BEARER },
+        sleepFn: async () => {},
+      },
+    );
+    expect([pullCode, pullErr]).toEqual([0, []]);
+    const finalMsgs = localServer.sessions.get(SESSION_ID)?.messages ?? [];
+    expect(finalMsgs.map((m) => m["id"])).toEqual([
+      "msg_old_1",
+      "msg_old_2",
+      "msg_old_3",
+      "msg_old_4",
+      "msg_old_5",
+      "msg_keep",
+      "msg_comp",
+      "msg_live",
+      "msg_cloud_reply",
+    ]);
   });
 });

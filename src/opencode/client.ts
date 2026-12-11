@@ -1,6 +1,7 @@
 import {
   parseSessionExportPayload,
   parseSessionId,
+  stitchSessionHistory,
   TeleportError,
   type SessionExportPayload,
   type SessionId,
@@ -179,8 +180,9 @@ export class OpenCodeServerClient {
 
     if (res.status === 409 && options?.replaceExisting) {
       const backup = await this.exportSession(sessionId, directory);
+      const { session: merged } = stitchSessionHistory(backup, validated);
       await this.deleteSession(sessionId, directory);
-      res = await this.postImportRaw(validated, directory);
+      res = await this.postImportRaw(merged, directory);
       if (!res.ok) {
         // Restore prior local transcript so no session data is lost on failed replacement
         await this.postImportRaw(backup, directory);
