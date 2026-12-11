@@ -3,13 +3,18 @@ import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
   abortLocalHandoff,
   beginLocalHandoff,
+  CLOUD_SESSION_TRIM_TARGET_BYTES,
   commitLocalHandoff,
+  DEFAULT_CLOUD_BODY_MAX_BYTES,
   extractSessionModel,
   generateLeaseId,
   generateOpToken,
+  normalizeCloudBranch,
   parseSessionId,
   parseTeleportBundle,
+  redactSessionCredentials,
   TELEPORT_BUNDLE_VERSION,
+  trimSessionToCompaction,
   type CommitSha,
   type LeaseId,
   type RunId,
@@ -112,17 +117,51 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     });
 
     // Step 5: Export drained OpenCode V2 session transcript
-    const session = await localClient.exportSession(sessionId, localInfo.worktreeRoot);
+    let session = await localClient.exportSession(sessionId, localInfo.worktreeRoot);
     const handoffModel = extractSessionModel(session.info);
 
     const leaseId = generateLeaseId();
     const fromHost = hostname();
     const issuedAt = new Date().toISOString();
+    const isCloud = options.remote.transport === "cloud";
+    const wireRepo = isCloud
+      ? { ...captured.repo, branch: normalizeCloudBranch(captured.repo.branch, captured.repo.head_sha) }
+      : captured.repo;
+
+    if (isCloud) {
+      const nonSessionBytes = Buffer.byteLength(
+        JSON.stringify({
+          version: TELEPORT_BUNDLE_VERSION,
+          repo: wireRepo,
+          git_bundle: captured.git_bundle,
+          worktree_patch: captured.worktree_patch,
+          untracked_archive: captured.untracked_archive,
+          lease: { lease_id: leaseId, from_host: fromHost, issued_at: issuedAt },
+        }),
+        "utf8",
+      );
+      const sessionBudget = Math.min(
+        CLOUD_SESSION_TRIM_TARGET_BYTES,
+        Math.max(1024 * 1024, DEFAULT_CLOUD_BODY_MAX_BYTES - nonSessionBytes - 256 * 1024),
+      );
+      const trimmed = trimSessionToCompaction(session, sessionBudget);
+      if (trimmed.trimmedCount > 0) {
+        const origMb = (trimmed.originalBytes / (1024 * 1024)).toFixed(1);
+        const newMb = (trimmed.trimmedBytes / (1024 * 1024)).toFixed(2);
+        emit("packing", `Trimmed ${trimmed.trimmedCount} pre-compaction messages (${origMb} → ${newMb} MiB)…`);
+        session = trimmed.session;
+      }
+      const redacted = redactSessionCredentials(session);
+      if (redacted.redactedCount > 0) {
+        emit("packing", `Redacted ${redacted.redactedCount} credential(s) from cloud transcript…`);
+        session = redacted.session;
+      }
+    }
 
     const bundle = parseTeleportBundle(
       {
         version: TELEPORT_BUNDLE_VERSION,
-        repo: captured.repo,
+        repo: wireRepo,
         git_bundle: captured.git_bundle,
         worktree_patch: captured.worktree_patch,
         staged_patch: captured.staged_patch,
@@ -194,7 +233,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
       sessionId,
       ...(pushed.runId !== undefined ? { runId: pushed.runId } : {}),
       leaseId,
-      branch: captured.repo.branch,
+      branch: wireRepo.branch,
       baseSha: captured.repo.base_sha,
       headSha: captured.repo.head_sha,
       remoteUrl: pushed.remoteUrl,
