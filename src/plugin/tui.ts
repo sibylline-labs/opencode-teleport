@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import type { LeaseStoreDocument } from "../core/index";
 import { TeleportRpc } from "./rpc";
-import { resolveActiveSession, type SessionsSnapshot } from "./tui-actions";
+import { resolveActiveSession, resyncSessionAfterPull, type SessionsSnapshot } from "./tui-actions";
 import { dispatchTuiTeleport } from "./tui-menu";
 import { mountTeleportStatusSlot, type HandedOffBadgeState } from "./tui-slot";
 
@@ -30,8 +30,38 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
       };
 
       const rpc = context.client.rpc(TeleportRpc);
+      const recentlyDeleted = new Map<string, number>();
+      const REIMPORT_WINDOW_MS = 60_000;
+
+      const stopDeleted = context.data.on?.("session.deleted", (event) => {
+        const sid = (event as { readonly data?: { readonly sessionID?: string } }).data?.sessionID;
+        if (typeof sid === "string") recentlyDeleted.set(sid, Date.now());
+      });
+
+      const stopCreated = context.data.on?.("session.created", (event) => {
+        const sid = (event as { readonly data?: { readonly sessionID?: string } }).data?.sessionID;
+        if (typeof sid !== "string") return;
+        const deletedAt = recentlyDeleted.get(sid);
+        if (deletedAt === undefined) return;
+        recentlyDeleted.delete(sid);
+        if (Date.now() - deletedAt > REIMPORT_WINDOW_MS) return;
+        // Run after OpenCode's built-in `session.created` handler finishes marking `session.message:<id>` complete.
+        queueMicrotask(() => {
+          void resyncSessionAfterPull(context, sid);
+        });
+      });
+
       const stopProgress = rpc.events.on("progress", (event) => {
-        const data = event.data as { readonly message?: string; readonly run_id?: string };
+        const data = event.data as {
+          readonly session_id?: string;
+          readonly operation?: string;
+          readonly stage?: string;
+          readonly message?: string;
+          readonly run_id?: string;
+        };
+        if (data?.operation === "pull" && data.stage === "completed" && typeof data.session_id === "string") {
+          void resyncSessionAfterPull(context, data.session_id);
+        }
         if (typeof data?.message !== "string") return;
         const suffix = typeof data.run_id === "string" ? ` (${data.run_id.slice(-6)})` : "";
         context.ui.toast.show({
@@ -144,6 +174,8 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
       });
 
       return () => {
+        stopDeleted?.();
+        stopCreated?.();
         stopProgress();
         stopLoginPrompt();
         stopSlot();

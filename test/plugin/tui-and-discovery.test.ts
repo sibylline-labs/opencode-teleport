@@ -435,7 +435,8 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
     const registeredCommands: Array<{ id?: string; slash?: { name: string; arguments?: true }; run: (input?: string) => unknown }> = [];
     const pushCalls: Array<Record<string, unknown>> = [];
     let progressHandler: ((ev: { data: Record<string, unknown> }) => void) | undefined;
-    let syncedSessionId: string | undefined;
+    const dataEventHandlers = new Map<string, (ev: unknown) => void>();
+    const syncOps: string[] = [];
 
     const fakeContext = {
       options: {},
@@ -449,13 +450,27 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
         },
       },
       data: {
+        on: (type: string, handler: (ev: unknown) => void) => {
+          dataEventHandlers.set(type, handler);
+          return () => dataEventHandlers.delete(type);
+        },
         location: { default: () => ({ directory: "/repo" }) },
         session: {
           get: () => ({ id: "ses_01tui00000000000000001", location: { directory: "/repo" } }),
-          sync: async (id: string) => {
-            syncedSessionId = id;
+          invalidate: (id: string) => {
+            syncOps.push(`session.invalidate:${id}`);
           },
-          message: { sync: async () => {} },
+          sync: async (id: string) => {
+            syncOps.push(`session.sync:${id}`);
+          },
+          message: {
+            invalidate: (id: string) => {
+              syncOps.push(`message.invalidate:${id}`);
+            },
+            sync: async (id: string) => {
+              syncOps.push(`message.sync:${id}`);
+            },
+          },
         },
       },
       client: {
@@ -543,9 +558,30 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
     expect(pushCalls[1]!["clean"]).toBe(true);
     expect(toasts.some((t) => t.variant === "success" && t.message.includes("clean checkout"))).toBe(true);
 
-    // `/teleport pull` calls session.sync
+    // `/teleport pull` invalidates both session & message caches BEFORE syncing (clears session.created complete-empty state)
     await slashCmd!.run("pull");
-    expect(syncedSessionId).toBe("ses_01tui00000000000000001");
+    expect(syncOps).toEqual([
+      "session.invalidate:ses_01tui00000000000000001",
+      "message.invalidate:ses_01tui00000000000000001",
+      "session.sync:ses_01tui00000000000000001",
+      "message.sync:ses_01tui00000000000000001",
+    ]);
+
+    // External replace-import (`session.deleted` -> `session.created`, e.g. CLI pull or another pane) triggers invalidate+sync
+    syncOps.length = 0;
+    dataEventHandlers.get("session.created")?.({ data: { sessionID: "ses_01brandnew000000000001" } });
+    await Promise.resolve();
+    expect(syncOps).toEqual([]);
+
+    dataEventHandlers.get("session.deleted")?.({ data: { sessionID: "ses_01reimport000000000001" } });
+    dataEventHandlers.get("session.created")?.({ data: { sessionID: "ses_01reimport000000000001" } });
+    await Promise.resolve();
+    expect(syncOps).toEqual([
+      "session.invalidate:ses_01reimport000000000001",
+      "message.invalidate:ses_01reimport000000000001",
+      "session.sync:ses_01reimport000000000001",
+      "message.sync:ses_01reimport000000000001",
+    ]);
 
     if (typeof cleanup === "function") await cleanup();
   });
