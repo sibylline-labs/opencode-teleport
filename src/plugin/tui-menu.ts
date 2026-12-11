@@ -65,11 +65,10 @@ export async function runOffloadAction(
     context.ui.toast.show({ title: "Teleport Offload", message: "No active sessions to offload.", variant: "info" });
     return;
   }
-  context.ui.toast.show({
-    title: "Teleport Offload",
+  cb.beginProgress?.({
+    operation: "offload",
+    stage: "offloading",
     message: `Offloading ${selectedIds.length} session(s) to Cloud…`,
-    variant: "info",
-    duration: 5000,
   });
   try {
     const out = (await rpc.offload(
@@ -94,6 +93,8 @@ export async function runOffloadAction(
   } catch (err) {
     const e = extractRpcError(err);
     context.ui.toast.show({ title: `Offload failed [${e.code}]`, message: e.message, variant: "error", duration: 8000 });
+  } finally {
+    cb.clearProgress?.();
   }
 }
 

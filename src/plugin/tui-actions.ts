@@ -12,6 +12,10 @@ import {
   resolveRexBinary,
   type AttachHandoffTarget,
 } from "./tui-handoff";
+import type { ProgressController } from "./tui-progress";
+import { resyncSessionAfterPull } from "./tui-reopen";
+
+export { resyncSessionAfterPull };
 
 export interface SessionsSnapshot {
   readonly directory: string;
@@ -57,6 +61,11 @@ interface PullRpcOut {
 
 export interface TuiTeleportCallbacks {
   readonly syncLeases: (leases: LeaseStoreDocument) => void;
+  readonly beginProgress?: ProgressController["begin"];
+  readonly updateProgress?: ProgressController["update"];
+  readonly clearProgress?: ProgressController["clear"];
+  readonly markPullStarting?: (sessionId?: string) => void;
+  readonly restorePulledSession?: (sessionId: string, opts?: { readonly focus?: boolean }) => Promise<void>;
 }
 
 export function extractRpcError(err: unknown): { readonly code: string; readonly message: string } {
@@ -149,6 +158,12 @@ export async function runPushAction(
   }
   const rpc = context.client.rpc(TeleportRpc);
   const callOpts = location !== undefined ? { location } : undefined;
+  cb.beginProgress?.({
+    operation: "push",
+    sessionId,
+    stage: "starting",
+    message: parsed.clean ? "Starting clean Cloud teleport…" : "Starting Cloud teleport…",
+  });
   try {
     const res = (await rpc.push(
       {
@@ -167,6 +182,15 @@ export async function runPushAction(
     )) as PushRpcOut;
     const snap = (await rpc.sessions({ current_session_id: sessionId }, callOpts).catch(() => null)) as SessionsSnapshot | null;
     if (snap !== null) cb.syncLeases(snap.leases);
+    if (!parsed.background && resolveRexBinary() !== null) {
+      cb.updateProgress?.({
+        stage: "attaching",
+        message: "Opening Cloud pane in Rex…",
+        ...(res.run_id !== undefined ? { runId: res.run_id } : {}),
+      });
+    } else {
+      cb.clearProgress?.();
+    }
     await presentPostPushHandoff(
       context,
       {
@@ -181,6 +205,7 @@ export async function runPushAction(
       parsed.background,
     );
   } catch (err) {
+    cb.clearProgress?.();
     const e = extractRpcError(err);
     if (e.code === "auth_required") {
       const ok = await context.ui.dialog.confirm({
@@ -207,22 +232,9 @@ export async function runPushAction(
       return;
     }
     context.ui.toast.show({ title: `Teleport failed [${e.code}]`, message: e.message, variant: "error", duration: 8000 });
+  } finally {
+    cb.clearProgress?.();
   }
-}
-
-/**
- * Forces OpenCode's TUI store to re-fetch session metadata and messages after a replace-import.
- * OpenCode's `session.created` handler marks `session.message:<id>` complete (assuming a brand-new
- * empty session), so calling `.sync()` without `.invalidate()` first is a no-op and leaves the
- * viewport blank until the TUI restarts.
- */
-export async function resyncSessionAfterPull(context: Plugin.Context, sessionId: string): Promise<void> {
-  context.data.session.invalidate?.(sessionId);
-  context.data.session.message.invalidate?.(sessionId);
-  await Promise.all([
-    context.data.session.sync(sessionId).catch(() => {}),
-    context.data.session.message.sync(sessionId).catch(() => {}),
-  ]);
 }
 
 export async function runPullAction(
@@ -233,6 +245,13 @@ export async function runPullAction(
   const { sessionId, location } = resolveActiveSession(context);
   const rpc = context.client.rpc(TeleportRpc);
   const callOpts = location !== undefined ? { location } : undefined;
+  cb.markPullStarting?.(sessionId);
+  cb.beginProgress?.({
+    operation: "pull",
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    stage: "exporting",
+    message: "Pulling session back from Cloud…",
+  });
   try {
     const res = (await rpc.pull(
       {
@@ -248,7 +267,16 @@ export async function runPullAction(
       },
       callOpts,
     )) as PullRpcOut;
-    await resyncSessionAfterPull(context, res.session_id);
+    cb.updateProgress?.({
+      stage: "reopening",
+      message: "Reloading transcript & reopening tab…",
+      ...(res.run_id !== undefined ? { runId: res.run_id } : {}),
+    });
+    if (cb.restorePulledSession !== undefined) {
+      await cb.restorePulledSession(res.session_id, { focus: true });
+    } else {
+      await resyncSessionAfterPull(context, res.session_id);
+    }
     const snap = (await rpc.sessions({ current_session_id: res.session_id }, callOpts).catch(() => null)) as SessionsSnapshot | null;
     if (snap !== null) cb.syncLeases(snap.leases);
     context.ui.toast.show({
@@ -256,9 +284,12 @@ export async function runPullAction(
       message: `${res.branch} (${res.head_sha.slice(0, 8)}) · ${res.message_count} messages${res.clean ? " · transcript only" : ""}`,
       variant: "success",
       duration: 5000,
+      sessionID: res.session_id,
     });
   } catch (err) {
     const e = extractRpcError(err);
     context.ui.toast.show({ title: `Teleport pull failed [${e.code}]`, message: e.message, variant: "error", duration: 8000 });
+  } finally {
+    cb.clearProgress?.();
   }
 }

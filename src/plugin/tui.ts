@@ -1,20 +1,22 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import type { LeaseStoreDocument } from "../core/index";
 import { TeleportRpc } from "./rpc";
-import { resolveActiveSession, resyncSessionAfterPull, type SessionsSnapshot } from "./tui-actions";
+import { resolveActiveSession, type SessionsSnapshot, type TuiTeleportCallbacks } from "./tui-actions";
 import { dispatchTuiTeleport } from "./tui-menu";
-import { mountTeleportStatusSlot, type HandedOffBadgeState } from "./tui-slot";
+import { createProgressController } from "./tui-progress";
+import { createPullReopenTracker } from "./tui-reopen";
+import { mountTeleportSlots, type HandedOffBadgeState } from "./tui-slot";
 
 export function createTeleportTuiPlugin(): Plugin.Definition {
   return {
     id: "opencode-teleport.tui",
     async setup(context) {
-      const [badgeState, updateBadgeState] = context.storage.memory<HandedOffBadgeState>("leases", {
-        initial: { sessions: {} },
+      const [uiState, updateUiState] = context.storage.memory<HandedOffBadgeState>("leases", {
+        initial: { sessions: {}, active: null },
       });
 
       const syncLeases = (leases: LeaseStoreDocument) => {
-        updateBadgeState((draft) => {
+        updateUiState((draft) => {
           const next: Record<string, { readonly label: string; readonly runId?: string }> = {};
           for (const [sid, rec] of Object.entries(leases.sessions)) {
             if (rec.state === "handed_off") {
@@ -29,26 +31,19 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         });
       };
 
+      const reopenTracker = createPullReopenTracker(context);
+      reopenTracker.snapshotOpenTabs();
+      const progress = createProgressController(context, uiState, updateUiState);
       const rpc = context.client.rpc(TeleportRpc);
-      const recentlyDeleted = new Map<string, number>();
-      const REIMPORT_WINDOW_MS = 60_000;
 
       const stopDeleted = context.data.on?.("session.deleted", (event) => {
         const sid = (event as { readonly data?: { readonly sessionID?: string } }).data?.sessionID;
-        if (typeof sid === "string") recentlyDeleted.set(sid, Date.now());
+        if (typeof sid === "string") reopenTracker.onSessionDeleted(sid);
       });
 
       const stopCreated = context.data.on?.("session.created", (event) => {
         const sid = (event as { readonly data?: { readonly sessionID?: string } }).data?.sessionID;
-        if (typeof sid !== "string") return;
-        const deletedAt = recentlyDeleted.get(sid);
-        if (deletedAt === undefined) return;
-        recentlyDeleted.delete(sid);
-        if (Date.now() - deletedAt > REIMPORT_WINDOW_MS) return;
-        // Run after OpenCode's built-in `session.created` handler finishes marking `session.message:<id>` complete.
-        queueMicrotask(() => {
-          void resyncSessionAfterPull(context, sid);
-        });
+        if (typeof sid === "string") reopenTracker.onSessionCreated(sid);
       });
 
       const stopProgress = rpc.events.on("progress", (event) => {
@@ -59,17 +54,14 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
           readonly message?: string;
           readonly run_id?: string;
         };
-        if (data?.operation === "pull" && data.stage === "completed" && typeof data.session_id === "string") {
-          void resyncSessionAfterPull(context, data.session_id);
+        if (data?.operation === "pull" && typeof data.session_id === "string") {
+          if (data.stage === "completed") {
+            void reopenTracker.restoreSession(data.session_id);
+          } else {
+            reopenTracker.markPullProgress(data.session_id);
+          }
         }
-        if (typeof data?.message !== "string") return;
-        const suffix = typeof data.run_id === "string" ? ` (${data.run_id.slice(-6)})` : "";
-        context.ui.toast.show({
-          title: "Teleport",
-          message: `${data.message}${suffix}`,
-          variant: "info",
-          duration: 5000,
-        });
+        if (data !== undefined) progress.onRpcEvent(data);
       });
 
       const stopLoginPrompt = rpc.events.on("login_prompt", (event) => {
@@ -93,7 +85,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         if (typeof data?.session_id === "string" && data.state === "handed_off") {
           const sid = data.session_id;
           const runTag = typeof data.run_id === "string" ? ` · ${data.run_id.slice(-6)}` : "";
-          updateBadgeState((draft) => {
+          updateUiState((draft) => {
             draft.sessions[sid] = {
               label: `cloud${runTag}`,
               ...(typeof data.run_id === "string" ? { runId: data.run_id } : {}),
@@ -123,7 +115,14 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         }
       })();
 
-      const cb = { syncLeases };
+      const cb: TuiTeleportCallbacks = {
+        syncLeases,
+        beginProgress: progress.begin,
+        updateProgress: progress.update,
+        clearProgress: progress.clear,
+        markPullStarting: reopenTracker.markPullStarting,
+        restorePulledSession: reopenTracker.restoreSession,
+      };
       context.keymap.layer(() => ({
         mode: "global",
         priority: 10,
@@ -193,19 +192,20 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         ],
       }));
 
-      const stopSlot = await mountTeleportStatusSlot(context, (sessionID) => {
-        if (sessionID === undefined) return null;
-        const entry = badgeState.sessions[sessionID];
-        return entry !== undefined ? `[${entry.label}]` : null;
+      const slots = await mountTeleportSlots(context, {
+        state: uiState,
+        onTabsObserved: reopenTracker.snapshotOpenTabs,
       });
+      progress.setSlotsMounted(slots.mounted);
 
       return () => {
+        progress.dispose();
         stopDeleted?.();
         stopCreated?.();
         stopProgress();
         stopLoginPrompt();
         stopLeaseBlocked();
-        stopSlot();
+        slots.stop();
       };
     },
   };
