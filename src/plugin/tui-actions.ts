@@ -210,6 +210,21 @@ export async function runPushAction(
   }
 }
 
+/**
+ * Forces OpenCode's TUI store to re-fetch session metadata and messages after a replace-import.
+ * OpenCode's `session.created` handler marks `session.message:<id>` complete (assuming a brand-new
+ * empty session), so calling `.sync()` without `.invalidate()` first is a no-op and leaves the
+ * viewport blank until the TUI restarts.
+ */
+export async function resyncSessionAfterPull(context: Plugin.Context, sessionId: string): Promise<void> {
+  context.data.session.invalidate?.(sessionId);
+  context.data.session.message.invalidate?.(sessionId);
+  await Promise.all([
+    context.data.session.sync(sessionId).catch(() => {}),
+    context.data.session.message.sync(sessionId).catch(() => {}),
+  ]);
+}
+
 export async function runPullAction(
   context: Plugin.Context,
   parsed: ParsedSlashArgs,
@@ -233,10 +248,7 @@ export async function runPullAction(
       },
       callOpts,
     )) as PullRpcOut;
-    await Promise.all([
-      context.data.session.sync(res.session_id).catch(() => {}),
-      context.data.session.message.sync(res.session_id).catch(() => {}),
-    ]);
+    await resyncSessionAfterPull(context, res.session_id);
     const snap = (await rpc.sessions({ current_session_id: res.session_id }, callOpts).catch(() => null)) as SessionsSnapshot | null;
     if (snap !== null) cb.syncLeases(snap.leases);
     context.ui.toast.show({
