@@ -20,6 +20,7 @@ import {
 import {
   buildRexAttachArgs,
   buildSelfAttachCommand,
+  createTeleportPlugin,
   parseSlashTeleportArgs,
   resolvePluginLocalServer,
 } from "../../src/plugin/index";
@@ -435,6 +436,7 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
     const registeredCommands: Array<{ id?: string; slash?: { name: string; arguments?: true }; run: (input?: string) => unknown }> = [];
     const pushCalls: Array<Record<string, unknown>> = [];
     let progressHandler: ((ev: { data: Record<string, unknown> }) => void) | undefined;
+    let leaseBlockedHandler: ((ev: { data: Record<string, unknown> }) => void) | undefined;
     const dataEventHandlers = new Map<string, (ev: unknown) => void>();
     const syncOps: string[] = [];
 
@@ -478,6 +480,7 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
           events: {
             on: (name: string, fn: (ev: { data: Record<string, unknown> }) => void) => {
               if (name === "progress") progressHandler = fn;
+              if (name === "lease_blocked") leaseBlockedHandler = fn;
               return () => {};
             },
           },
@@ -551,6 +554,21 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
     progressHandler?.({ data: { message: "Cloud sandbox: forking…", run_id: "01M9TUIRUN0000000000000001" } });
     expect(toasts.some((t) => t.message.includes("forking"))).toBe(true);
 
+    // Emit lease_blocked event -> actionable warning toast for vacated session prompt rejection
+    leaseBlockedHandler?.({
+      data: {
+        session_id: "ses_01tui00000000000000001",
+        state: "handed_off",
+        run_id: "01M9TUIRUN0000000000000001",
+        message: "Session ses_01tui00000000000000001 is handed_off. Run /teleport attach or /teleport pull before writing here.",
+      },
+    });
+    expect(
+      toasts.some(
+        (t) => t.variant === "warning" && t.title === "Session is in Cloud" && t.message.includes("/teleport pull"),
+      ),
+    ).toBe(true);
+
     // `/teleport cloud --bg` hits secret_detected -> confirms clean retry -> succeeds!
     await slashCmd!.run("cloud --bg");
     expect(pushCalls).toHaveLength(2);
@@ -582,6 +600,84 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
       "session.sync:ses_01reimport000000000001",
       "message.sync:ses_01reimport000000000001",
     ]);
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  // admits: integration: proves server prompt hook emits lease_blocked RPC event before blocking writes to a handed-off session
+  test("server prompt hook emits lease_blocked before rejecting a handed-off session", async () => {
+    const root = makeTempDir("tpt-prompt-guard-");
+    const { repo, mainSha } = await createDetachedDirtyRepo(root);
+    const sid = parseSessionId("ses_01guarded000000000000001");
+    const runId = parseRunId("01M9A000000000000000000009");
+    const { gitDir } = await inspectRepo(repo);
+
+    // Put the session into handed_off state in the repo's real lease store
+    const { beginLocalHandoff, commitLocalHandoff, generateLeaseId, generateOpToken, isTeleportError } =
+      await import("../../src/core/index");
+    const { mutateSessionLease } = await import("../../src/git/index");
+    const op = generateOpToken();
+    const now = "2026-12-11T12:00:00.000Z";
+    await mutateSessionLease(gitDir, sid, (cur) => ({
+      next: commitLocalHandoff(beginLocalHandoff(cur, { sessionId: sid, opToken: op, nowIso: now }), {
+        sessionId: sid,
+        opToken: op,
+        leaseId: generateLeaseId(),
+        fromHost: "test-host",
+        remote: {
+          url: `https://api.sibylline.group/v1/demeter/runs/${runId}/opencode`,
+          directory: "",
+          transport: "cloud",
+          runId,
+        },
+        handoffHeadSha: parseCommitSha(mainSha),
+        handoffFingerprint: "fp-guard",
+        nowIso: now,
+      }),
+      result: undefined,
+    }));
+
+    let promptHook: ((ev: { sessionID: string }) => Promise<void>) | undefined;
+    const emitted: Array<{ readonly name: string; readonly payload: Record<string, unknown> }> = [];
+
+    const plugin = createTeleportPlugin();
+    const cleanup = await plugin.setup({
+      options: {},
+      location: { directory: repo },
+      session: {
+        hook: async (name: string, fn: (ev: { sessionID: string }) => Promise<void>) => {
+          if (name === "prompt") promptHook = fn;
+          return { dispose: async () => {} };
+        },
+      },
+      rpc: {
+        register: async () => ({
+          dispose: async () => {},
+          events: {
+            emit: async (name: string, payload: Record<string, unknown>) => {
+              emitted.push({ name, payload });
+            },
+          },
+        }),
+      },
+    } as never);
+
+    expect(promptHook).toBeDefined();
+    let caught: unknown;
+    try {
+      await promptHook!({ sessionID: sid });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(isTeleportError(caught) && caught.code === "lease_handed_off").toBe(true);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.name).toBe("lease_blocked");
+    expect(emitted[0]!.payload).toMatchObject({
+      session_id: sid,
+      state: "handed_off",
+      run_id: runId,
+    });
 
     if (typeof cleanup === "function") await cleanup();
   });

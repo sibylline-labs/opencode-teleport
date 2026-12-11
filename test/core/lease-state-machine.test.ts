@@ -77,7 +77,97 @@ describe("core single-writer lease state machine", () => {
       nowIso: "2026-12-07T20:02:00.000Z",
     });
     expect(reclaimed.state).toBe("local_active");
+    expect(reclaimed.lease_id).toBeNull();
+    expect(reclaimed.remote).toBeNull();
     expect(() => assertLocalCanWrite(reclaimed, SID)).not.toThrow();
+  });
+
+  // admits: algorithmic: prevents a failed push after pull/reclaim (or legacy stale remote fields) from corrupting local_active into handed_off while preserving handed_off on aborted --force re-push
+  test("abortLocalHandoff restores exact prior state after reclaim, on legacy stale records, and on forced re-push", () => {
+    const op1 = generateOpToken();
+    const lease1 = generateLeaseId();
+    const handedOff = commitLocalHandoff(
+      beginLocalHandoff(undefined, { sessionId: SID, opToken: op1, nowIso: "2026-12-07T20:00:00.000Z" }),
+      {
+        sessionId: SID,
+        opToken: op1,
+        leaseId: lease1,
+        fromHost: "dev-laptop",
+        remote: REMOTE,
+        handoffHeadSha: SHA,
+        handoffFingerprint: "fp-1",
+        nowIso: "2026-12-07T20:00:10.000Z",
+      },
+    );
+
+    // 1. Pull/reclaim -> failed dirty push -> abort MUST stay local_active so clean retry succeeds
+    const reclaimed = reclaimLocalLease(handedOff, {
+      sessionId: SID,
+      leaseId: generateLeaseId(),
+      nowIso: "2026-12-07T20:01:00.000Z",
+    });
+    const op2 = generateOpToken();
+    const failedPush = beginLocalHandoff(reclaimed, {
+      sessionId: SID,
+      opToken: op2,
+      nowIso: "2026-12-07T20:02:00.000Z",
+    });
+    expect(failedPush.prior_state).toBe("local_active");
+    const abortedAfterReclaim = abortLocalHandoff(failedPush, {
+      sessionId: SID,
+      opToken: op2,
+      nowIso: "2026-12-07T20:02:01.000Z",
+    });
+    expect(abortedAfterReclaim?.state).toBe("local_active");
+    expect(abortedAfterReclaim?.prior_state).toBeUndefined();
+    expect(() => assertLocalCanWrite(abortedAfterReclaim, SID)).not.toThrow();
+
+    // Clean retry immediately succeeds without --force
+    const retryOp = generateOpToken();
+    const retried = beginLocalHandoff(abortedAfterReclaim, {
+      sessionId: SID,
+      opToken: retryOp,
+      nowIso: "2026-12-07T20:02:02.000Z",
+    });
+    expect(retried.state).toBe("handing_off");
+
+    // 2. Legacy on-disk local_active record carrying stale lease_id + remote MUST still abort to local_active
+    const legacyReclaimed = {
+      ...reclaimed,
+      lease_id: lease1,
+      remote: REMOTE,
+    };
+    const opLegacy = generateOpToken();
+    const inFlightLegacy = beginLocalHandoff(legacyReclaimed, {
+      sessionId: SID,
+      opToken: opLegacy,
+      nowIso: "2026-12-07T20:03:00.000Z",
+    });
+    const abortedLegacy = abortLocalHandoff(inFlightLegacy, {
+      sessionId: SID,
+      opToken: opLegacy,
+      nowIso: "2026-12-07T20:03:01.000Z",
+    });
+    expect(abortedLegacy?.state).toBe("local_active");
+    expect(() => assertLocalCanWrite(abortedLegacy, SID)).not.toThrow();
+
+    // 3. Aborted --force re-push on an actually handed_off session restores handed_off
+    const opForce = generateOpToken();
+    const inFlightForce = beginLocalHandoff(handedOff, {
+      sessionId: SID,
+      opToken: opForce,
+      force: true,
+      nowIso: "2026-12-07T20:04:00.000Z",
+    });
+    expect(inFlightForce.prior_state).toBe("handed_off");
+    const abortedForce = abortLocalHandoff(inFlightForce, {
+      sessionId: SID,
+      opToken: opForce,
+      nowIso: "2026-12-07T20:04:01.000Z",
+    });
+    expect(abortedForce?.state).toBe("handed_off");
+    expect(abortedForce?.remote).toEqual(REMOTE);
+    expect(() => assertLocalCanWrite(abortedForce, SID)).toThrow();
   });
 
   // admits: algorithmic: verifies abortLocalHandoff rolls back failed handoff without burning lease (SM1/SM3) and remote accept/release transitions
