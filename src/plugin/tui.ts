@@ -83,6 +83,32 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         });
       });
 
+      const stopLeaseBlocked = rpc.events.on("lease_blocked", (event) => {
+        const data = event.data as {
+          readonly session_id?: string;
+          readonly state?: string;
+          readonly message?: string;
+          readonly run_id?: string;
+        };
+        if (typeof data?.session_id === "string" && data.state === "handed_off") {
+          const sid = data.session_id;
+          const runTag = typeof data.run_id === "string" ? ` · ${data.run_id.slice(-6)}` : "";
+          updateBadgeState((draft) => {
+            draft.sessions[sid] = {
+              label: `cloud${runTag}`,
+              ...(typeof data.run_id === "string" ? { runId: data.run_id } : {}),
+            };
+          });
+        }
+        if (typeof data?.message !== "string") return;
+        context.ui.toast.show({
+          title: data.state === "handed_off" ? "Session is in Cloud" : "Session lease locked",
+          message: data.message,
+          variant: "warning",
+          duration: 10_000,
+        });
+      });
+
       // Hydrate initial handed-off badges asynchronously without blocking TUI startup
       void (async () => {
         try {
@@ -178,6 +204,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         stopCreated?.();
         stopProgress();
         stopLoginPrompt();
+        stopLeaseBlocked();
         stopSlot();
       };
     },

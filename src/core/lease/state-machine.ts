@@ -7,6 +7,8 @@ export const DEFAULT_IN_FLIGHT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type LeaseState = "local_active" | "handing_off" | "handed_off" | "remote_active" | "released";
 
+export type SettledLeaseState = Exclude<LeaseState, "handing_off">;
+
 export type WorkspaceMode = "full" | "clean";
 
 export interface LeaseRemoteRef {
@@ -21,6 +23,8 @@ export interface LeaseRemoteRef {
 export interface SessionLeaseRecord {
   readonly session_id: SessionId;
   readonly state: LeaseState;
+  /** Prior settled state recorded while `state === "handing_off"` so abort restores it exactly. */
+  readonly prior_state?: SettledLeaseState;
   readonly generation: number;
   readonly lease_id: LeaseId | null;
   readonly op_token: string | null;
@@ -100,9 +104,13 @@ export function beginLocalHandoff(
     );
   }
 
+  const priorState: SettledLeaseState =
+    base.state === "handing_off" ? (base.prior_state ?? "local_active") : base.state;
+
   return {
     ...base,
     state: "handing_off",
+    prior_state: priorState,
     generation: base.generation + 1,
     op_token: input.opToken,
     op_started_at: input.nowIso,
@@ -156,9 +164,10 @@ export function abortLocalHandoff(
   if (current === undefined || current.state !== "handing_off" || current.op_token !== input.opToken) {
     return current;
   }
+  const { prior_state: priorState, ...rest } = current;
   return {
-    ...current,
-    state: current.lease_id !== null && current.remote !== null ? "handed_off" : "local_active",
+    ...rest,
+    state: priorState ?? "local_active",
     generation: current.generation + 1,
     op_token: null,
     op_started_at: null,
@@ -209,18 +218,18 @@ export function assertLocalCanPull(
 
 export function reclaimLocalLease(
   current: SessionLeaseRecord | undefined,
-  input: { readonly sessionId: SessionId; readonly leaseId: LeaseId; readonly nowIso: string },
+  input: { readonly sessionId: SessionId; readonly leaseId?: LeaseId; readonly nowIso: string },
 ): SessionLeaseRecord {
   const generation = (current?.generation ?? 0) + 1;
   return {
     session_id: input.sessionId,
     state: "local_active",
     generation,
-    lease_id: input.leaseId,
+    lease_id: null,
     op_token: null,
     op_started_at: null,
     from_host: current?.from_host ?? null,
-    remote: current?.remote ?? null,
+    remote: null,
     handoff_head_sha: null,
     handoff_fingerprint: null,
     updated_at: input.nowIso,

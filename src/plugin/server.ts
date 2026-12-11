@@ -42,6 +42,16 @@ export function createTeleportPlugin(): Plugin.Plugin {
         options.defaultCloudUrl ?? process.env["TELEPORT_CLOUD_URL"] ?? DEFAULT_CLOUD_API_URL,
       );
 
+      let emitProgress: (ev: TeleportProgressEvent) => void = () => {};
+      let emitLoginPrompt: (prompt: { readonly verification_uri: string; readonly user_code: string }) => void = () => {};
+      let emitLeaseBlocked: (ev: {
+        readonly session_id: string;
+        readonly state: string;
+        readonly message: string;
+        readonly run_id?: string;
+        readonly remote_url?: string;
+      }) => Promise<void> = async () => {};
+
       // 1. Enforce single-writer lease on prompt admission for vacated local sessions
       const enforceGuard = options.enforcePromptLeaseGuard !== false;
       const hookReg = enforceGuard
@@ -53,13 +63,27 @@ export function createTeleportPlugin(): Plugin.Plugin {
               return;
             }
             const lease = readSessionLease(gitDir, event.sessionID);
-            assertLocalCanWrite(lease, event.sessionID);
+            try {
+              assertLocalCanWrite(lease, event.sessionID);
+            } catch (err) {
+              // OpenCode's `prompt` hook has no typed rejection API, so a thrown error stops
+              // admission via an unhandled defect (HTTP 500). Emit a structured TUI notice first
+              // so the user sees the exact lease reason and recovery commands.
+              if (isTeleportError(err) && lease !== undefined) {
+                await emitLeaseBlocked({
+                  session_id: event.sessionID,
+                  state: lease.state,
+                  message: err.message,
+                  ...(lease.remote?.runId !== undefined ? { run_id: lease.remote.runId } : {}),
+                  ...(lease.remote !== null ? { remote_url: lease.remote.url } : {}),
+                }).catch(() => {});
+              }
+              throw err;
+            }
           })
         : undefined;
 
       // 2. Register TeleportRpc for BYO HTTP/Tailscale server transport AND native ./tui UX
-      let emitProgress: (ev: TeleportProgressEvent) => void = () => {};
-      let emitLoginPrompt: (prompt: { readonly verification_uri: string; readonly user_code: string }) => void = () => {};
       const rt: HandlerRuntime = {
         directory,
         options,
@@ -221,6 +245,9 @@ export function createTeleportPlugin(): Plugin.Plugin {
       };
       emitLoginPrompt = (prompt) => {
         void rpcReg.events.emit("login_prompt", prompt);
+      };
+      emitLeaseBlocked = async (ev) => {
+        await rpcReg.events.emit("lease_blocked", ev);
       };
 
       return async () => {

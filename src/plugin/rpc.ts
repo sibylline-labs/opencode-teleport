@@ -272,5 +272,19 @@ export const TeleportRpc = Rpc.define({
         additionalProperties: false,
       },
     },
+    lease_blocked: {
+      schema: {
+        type: "object",
+        properties: {
+          session_id: { type: "string" },
+          state: { type: "string" },
+          message: { type: "string" },
+          run_id: { type: "string" },
+          remote_url: { type: "string" },
+        },
+        required: ["session_id", "state", "message"],
+        additionalProperties: false,
+      },
+    },
   },
 });

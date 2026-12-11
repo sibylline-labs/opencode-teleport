@@ -15,5 +15,6 @@ export {
   type LeaseState,
   type LeaseStoreDocument,
   type SessionLeaseRecord,
+  type SettledLeaseState,
   type WorkspaceMode,
 } from "./state-machine";
