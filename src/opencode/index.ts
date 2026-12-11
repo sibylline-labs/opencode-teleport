@@ -14,3 +14,12 @@ export {
   type OpenCodeClientOptions,
   type OpenCodeServerInfo,
 } from "./client";
+export {
+  discoverLocalOpenCodeServer,
+  resolveOpenCodeServiceFilePath,
+} from "./service-discovery";
+export {
+  parseActiveSessionIds,
+  parseSessionList,
+  type OpenCodeSessionSummary,
+} from "./sessions";

@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { createErisBus } from "../bus/index";
 import {
   acceptRemoteLease,
   generateLeaseId,
@@ -9,18 +10,30 @@ import {
   releaseRemoteLease,
   TeleportError,
 } from "../core/index";
-import { createErisBus } from "../bus/index";
-import { teleportPull, teleportPush, teleportStatus } from "../engine/index";
+import {
+  listOffloadableSessions,
+  resolveAttachInfo,
+  teleportOffload,
+  teleportPull,
+  teleportPush,
+  teleportStatus,
+} from "../engine/index";
 import { captureWorkspace, inspectRepo, materializeWorkspace, mutateSessionLease } from "../git/index";
-import { buildAttachCommand, runAttach } from "../opencode/index";
+import { runAttach } from "../opencode/index";
 import { CloudTransport, type CloudFetch, type RemoteTarget } from "../transport/index";
 import { parseCliArgs } from "./args";
 import { runCloudAuthCommand } from "./cloud-commands";
-import { resolveLocalServerConfig, resolveMaxUntrackedBytes, resolveRemoteTarget } from "./config";
+import {
+  resolveCloudApiUrl,
+  resolveLocalServerConfig,
+  resolveMaxUntrackedBytes,
+  resolveRemoteTarget,
+} from "./config";
 import {
   CLI_VERSION,
   formatErrorOutput,
   formatHelpText,
+  formatOffloadResult,
   formatPullResult,
   formatPushResult,
   formatStatusResult,
@@ -84,23 +97,28 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     }
 
     if (args.command === "attach") {
-      const sessionId = parseSessionId(args.sessionId, "--session");
       const remote = resolveRemoteTarget(args, localDir, env, false);
-      if (remote.url === undefined) {
-        throw new TeleportError("config_missing", "attach requires --remote <url> or TELEPORT_REMOTE_URL.");
-      }
-      const attachOpts = {
-        serverUrl: remote.url,
-        sessionId,
-        ...(remote.directory !== undefined && remote.directory.length > 0 ? { directory: remote.directory } : {}),
-        ...(remote.password !== undefined ? { password: remote.password } : {}),
-      };
-      const cmd = buildAttachCommand(attachOpts);
+      const resolved = await resolveAttachInfo({
+        localDir,
+        ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {}),
+        ...(args.runId !== undefined ? { runId: args.runId } : {}),
+        ...(args.cloudUrl !== undefined ? { cloudApiUrl: resolveCloudApiUrl(args, localDir, env) } : {}),
+        ...(remote.url !== undefined && remote.transport !== "cloud" ? { remoteUrl: remote.url } : {}),
+        ...(remote.directory !== undefined && remote.directory.length > 0 ? { remoteDir: remote.directory } : {}),
+        ...(remote.password !== undefined ? { remotePassword: remote.password } : {}),
+        env,
+        ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+      });
       if (args.dryRun) {
-        io.stdout(args.json ? JSON.stringify({ command: cmd }) : cmd.join(" "));
+        io.stdout(args.json ? JSON.stringify({ command: resolved.attachCommand }) : resolved.attachCommand.join(" "));
         return 0;
       }
-      return await attachRunner(attachOpts);
+      return await attachRunner({
+        serverUrl: resolved.remoteUrl,
+        sessionId: resolved.sessionId,
+        ...(resolved.remoteDirectory.length > 0 ? { directory: resolved.remoteDirectory } : {}),
+        ...(resolved.attachPassword !== undefined ? { password: resolved.attachPassword } : {}),
+      });
     }
 
     if (args.command === "_remote-receive") {
@@ -161,8 +179,44 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     const bus = createErisBus({ cwd: localDir, env });
     const maxUntracked = resolveMaxUntrackedBytes(args, localDir);
 
+    if (args.command === "offload") {
+      const cloudApiUrl = resolveCloudApiUrl(args, localDir, env);
+      let targetIds = [...args.sessionIds];
+      if (targetIds.length === 0) {
+        const currentSid = env["OPENCODE_SESSION_ID"];
+        const list = await listOffloadableSessions({
+          localServer,
+          localDir,
+          ...(currentSid !== undefined ? { currentSessionId: currentSid } : {}),
+        });
+        targetIds = list.filter((s) => s.active && (args.allActive || !s.isCurrent)).map((s) => s.sessionId);
+        if (targetIds.length === 0 && args.allActive) {
+          targetIds = list.filter((s) => s.active).map((s) => s.sessionId);
+        }
+      }
+      if (targetIds.length === 0) {
+        throw new TeleportError("invalid_arguments", "No active local sessions found to offload. Pass --session <ses_id> or --all-active.");
+      }
+      const result = await teleportOffload({
+        sessionIds: targetIds,
+        localDir,
+        localServer,
+        cloudApiUrl,
+        clean: args.clean,
+        resume: !args.pause,
+        force: args.force,
+        env,
+        ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
+        ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
+        ...(io.sleepFn !== undefined ? { sleepFn: io.sleepFn } : {}),
+        ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
+      });
+      io.stdout(formatOffloadResult(result, args.json));
+      return result.failed.length > 0 && result.succeeded.length === 0 ? 1 : 0;
+    }
+
     if (args.command === "push") {
-      const sessionId = parseSessionId(args.sessionId, "--session");
+      const sessionId = parseSessionId(args.sessionId ?? env["OPENCODE_SESSION_ID"], "--session");
       const partialRemote = resolveRemoteTarget(args, localDir, env, true);
       const remote: RemoteTarget = {
         url: partialRemote.url!,
@@ -189,6 +243,8 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         localServer,
         remote,
         bus,
+        clean: args.clean,
+        resume: !args.pause,
         force: args.force,
         ...(cloudTransport !== undefined ? { transport: cloudTransport } : {}),
         ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
@@ -222,6 +278,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         ...(io.sleepFn !== undefined ? { sleepFn: io.sleepFn } : {}),
         ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
       },
+      clean: args.clean,
       force: args.force,
       ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
     });

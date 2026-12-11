@@ -14,6 +14,7 @@ import {
   CloudTransport, createTransport, DEFAULT_CLOUD_API_URL, type CloudTransportOptions,
   type RemoteTarget, type TeleportTransport,
 } from "../transport/index";
+import type { TeleportProgressCallback } from "./progress";
 
 export interface TeleportPullOptions {
   readonly sessionId?: string;
@@ -21,12 +22,14 @@ export interface TeleportPullOptions {
   readonly localDir: string;
   readonly localServer: OpenCodeServerConfig;
   readonly remote?: Partial<RemoteTarget>;
+  readonly clean?: boolean;
   readonly force?: boolean;
   readonly limits?: Partial<TeleportLimits>;
   readonly localClient?: OpenCodeServerClient;
   readonly transport?: TeleportTransport;
   readonly cloudOptions?: Omit<CloudTransportOptions, "apiUrl" | "runId">;
   readonly bus?: BusHandoff;
+  readonly onProgress?: TeleportProgressCallback;
 }
 
 export interface TeleportPullResult {
@@ -37,6 +40,7 @@ export interface TeleportPullResult {
   readonly headSha: CommitSha;
   readonly messageCount: number;
   readonly porcelainStatus: string;
+  readonly clean: boolean;
   /** Where the session's event bus subscriptions ended up; absent when it is on no bus. */
   readonly bus?: BusState;
 }
@@ -55,11 +59,9 @@ function resolvePullTarget(explicit: Partial<RemoteTarget> | undefined, leaseRem
       ...(explicit?.cloudToken !== undefined ? { cloudToken: explicit.cloudToken } : {}),
     };
   }
-
   const url = explicit?.url ?? leaseRemote?.url;
   const directory = explicit?.directory ?? leaseRemote?.directory;
   const sshHost = explicit?.sshHost ?? leaseRemote?.sshHost;
-
   if (url === undefined || directory === undefined) {
     throw new TeleportError(
       "config_missing",
@@ -112,7 +114,6 @@ function buildPullTransport(
   return createTransport(target);
 }
 
-/** Deliver bus events here again, once the session and its lease are back. */
 async function resumeBus(
   options: TeleportPullOptions,
   cwd: string,
@@ -122,7 +123,7 @@ async function resumeBus(
   return state === "none" ? {} : { bus: state };
 }
 
-/** Materialize git state, import session, restore any cloud-remapped local provider, and reclaim lease. */
+/** Materialize git state (unless clean-mode), import session, restore local provider, and reclaim lease. */
 async function applyPulledBundle(params: {
   readonly gitDir: string;
   readonly worktreeRoot: string;
@@ -130,19 +131,31 @@ async function applyPulledBundle(params: {
   readonly runId?: RunId;
   readonly bundle: TeleportBundleV1;
   readonly priorModel: SessionModelRef | null | undefined;
+  readonly clean: boolean;
   readonly localClient: OpenCodeServerClient;
   readonly options: TeleportPullOptions;
   readonly resumeCloudBus: boolean;
 }): Promise<TeleportPullResult> {
-  const materialized = await materializeWorkspace({
-    cwd: params.worktreeRoot,
-    bundle: params.bundle,
-    ...(params.options.limits !== undefined ? { limits: params.options.limits } : {}),
+  params.options.onProgress?.({
+    operation: "pull",
+    sessionId: params.sessionId,
+    stage: "restoring",
+    message: params.clean ? "Importing session transcript…" : "Restoring workspace & transcript…",
+    ...(params.runId !== undefined ? { runId: params.runId } : {}),
   });
-  await params.localClient.importSession(params.bundle.session, materialized.worktreeRoot, { replaceExisting: true });
+  const targetDir = params.clean
+    ? params.worktreeRoot
+    : (
+        await materializeWorkspace({
+          cwd: params.worktreeRoot,
+          bundle: params.bundle,
+          ...(params.options.limits !== undefined ? { limits: params.options.limits } : {}),
+        })
+      ).worktreeRoot;
+  await params.localClient.importSession(params.bundle.session, targetDir, { replaceExisting: true });
   const restored = resolveRestoredModel(params.priorModel, extractSessionModel(params.bundle.session.info));
   if (restored !== null) {
-    await params.localClient.setModel(params.sessionId, restored, materialized.worktreeRoot);
+    await params.localClient.setModel(params.sessionId, restored, targetDir);
   }
   await mutateSessionLease(params.gitDir, params.sessionId, (current) => ({
     next: reclaimLocalLease(current, {
@@ -152,7 +165,14 @@ async function applyPulledBundle(params: {
     }),
     result: undefined,
   }));
-  const finalInfo = await inspectRepo(materialized.worktreeRoot);
+  const finalInfo = await inspectRepo(targetDir);
+  params.options.onProgress?.({
+    operation: "pull",
+    sessionId: params.sessionId,
+    stage: "completed",
+    message: "Pulled session back locally.",
+    ...(params.runId !== undefined ? { runId: params.runId } : {}),
+  });
   return {
     sessionId: params.sessionId,
     ...(params.runId !== undefined ? { runId: params.runId } : {}),
@@ -161,6 +181,7 @@ async function applyPulledBundle(params: {
     headSha: finalInfo.headSha,
     messageCount: params.bundle.session.messages.length,
     porcelainStatus: finalInfo.porcelainStatus,
+    clean: params.clean,
     ...(params.resumeCloudBus ? await resumeBus(params.options, finalInfo.worktreeRoot, params.sessionId) : {}),
   };
 }
@@ -168,10 +189,7 @@ async function applyPulledBundle(params: {
 export async function teleportPull(options: TeleportPullOptions): Promise<TeleportPullResult> {
   const localInfo = await inspectRepo(options.localDir);
   const currentFingerprint = await computeWorkspaceFingerprint(localInfo.worktreeRoot);
-  const dirtyCount = localInfo.porcelainStatus
-    .split("\n")
-    .filter((line) => line.trim().length > 0).length;
-
+  const dirtyCount = localInfo.porcelainStatus.split("\n").filter((line) => line.trim().length > 0).length;
   const explicitRunId = options.runId !== undefined ? parseRunId(options.runId, "run_id") : undefined;
   const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
 
@@ -181,47 +199,43 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
       options.sessionId !== undefined
         ? readSessionLease(localInfo.gitDir, parseSessionId(options.sessionId))
         : findLeaseByRunId(localInfo.gitDir, explicitRunId);
-
-    // Pre-flight guard BEFORE calling POST /v1/demeter/runs/:id/export so a dirty local worktree
-    // never pauses/fences a live cloud run only to fail locally.
+    const cleanMode = options.clean === true || matchedLease?.workspace_mode === "clean";
     if (matchedLease !== undefined && matchedLease.state === "handed_off") {
       assertLocalCanPull(matchedLease, {
         sessionId: matchedLease.session_id,
         currentFingerprint,
         ...(options.force !== undefined ? { force: options.force } : {}),
       });
-    } else if (!options.force && dirtyCount > 0) {
+    } else if (!cleanMode && !options.force && dirtyCount > 0) {
       throw new TeleportError(
         "workspace_diverged",
-        `Local workspace has uncommitted edits (${dirtyCount} path(s)). Commit/stash local changes or pass --force before pulling run ${explicitRunId}.`,
+        `Local workspace has uncommitted edits (${dirtyCount} path(s)). Commit/stash local changes or pass --force (or --clean for transcript-only) before pulling run ${explicitRunId}.`,
         { runId: explicitRunId },
       );
     }
-
     const remoteTarget = resolvePullTarget(
       { ...options.remote, transport: "cloud", runId: explicitRunId },
       matchedLease?.remote ?? null,
     );
     const transport = buildPullTransport(remoteTarget, options.transport, options.cloudOptions);
+    const hintSession = matchedLease?.session_id ?? parseSessionId(options.sessionId ?? "ses_00000000");
+    options.onProgress?.({ operation: "pull", sessionId: hintSession, stage: "exporting", message: "Exporting from cloud…", runId: explicitRunId });
     const rawBundle =
       transport instanceof CloudTransport
         ? await transport.pullByRunId(explicitRunId, {
             baseSha: localInfo.baseSha,
             ...(options.limits !== undefined ? { limits: options.limits } : {}),
+            onStatus: (status, rid) => options.onProgress?.({ operation: "pull", sessionId: hintSession, stage: "exporting", message: `Cloud export: ${status}…`, ...(rid !== undefined ? { runId: rid } : {}) }),
           })
-        : await transport.pullBundle(
-            matchedLease?.session_id ?? parseSessionId(options.sessionId ?? "ses_00000000"),
-            {
-              baseSha: localInfo.baseSha,
-              runId: explicitRunId,
-              ...(options.limits !== undefined ? { limits: options.limits } : {}),
-            },
-          );
+        : await transport.pullBundle(hintSession, {
+            baseSha: localInfo.baseSha,
+            runId: explicitRunId,
+            ...(options.limits !== undefined ? { limits: options.limits } : {}),
+          });
     const bundle = parseTeleportBundle(rawBundle, options.limits);
     const sessionId = bundle.session.info.id;
-
-    // Re-check if the returned session had a separate handed_off lease not matched by runId
     const postLease = readSessionLease(localInfo.gitDir, sessionId);
+    const finalClean = cleanMode || postLease?.workspace_mode === "clean";
     if (postLease !== undefined && postLease.state === "handed_off") {
       assertLocalCanPull(postLease, {
         sessionId,
@@ -229,7 +243,6 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
         ...(options.force !== undefined ? { force: options.force } : {}),
       });
     }
-
     return applyPulledBundle({
       gitDir: localInfo.gitDir,
       worktreeRoot: localInfo.worktreeRoot,
@@ -237,34 +250,35 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
       runId: explicitRunId,
       bundle,
       priorModel: (matchedLease ?? postLease)?.handoff_model,
+      clean: finalClean,
       localClient,
       options,
       resumeCloudBus: true,
     });
   }
 
-  // Branch B: session-based pull (`teleport pull --session <ses_id>` or `teleport local` resolving sole handed-off lease)
+  // Branch B: session-based pull (`teleport pull --session <ses_id>` or `teleport local`)
   const resolvedLease =
     options.sessionId !== undefined
       ? readSessionLease(localInfo.gitDir, parseSessionId(options.sessionId))
       : resolveUniqueHandedOffLease(localInfo.gitDir);
   const sessionId = options.sessionId !== undefined ? parseSessionId(options.sessionId) : resolvedLease!.session_id;
-
+  const cleanMode = options.clean === true || resolvedLease?.workspace_mode === "clean";
   assertLocalCanPull(resolvedLease, {
     sessionId,
     currentFingerprint,
     ...(options.force !== undefined ? { force: options.force } : {}),
   });
-
   const remoteTarget = resolvePullTarget(options.remote, resolvedLease?.remote ?? null);
   const transport = buildPullTransport(remoteTarget, options.transport, options.cloudOptions);
+  options.onProgress?.({ operation: "pull", sessionId, stage: "exporting", message: "Exporting remote session…", ...(remoteTarget.runId !== undefined ? { runId: remoteTarget.runId } : {}) });
   const rawBundle = await transport.pullBundle(sessionId, {
     baseSha: localInfo.baseSha,
     ...(remoteTarget.runId !== undefined ? { runId: remoteTarget.runId } : {}),
     ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    onStatus: (status, rid) => options.onProgress?.({ operation: "pull", sessionId, stage: "exporting", message: `Cloud export: ${status}…`, ...(rid !== undefined ? { runId: rid } : {}) }),
   });
   const bundle = parseTeleportBundle(rawBundle, options.limits);
-
   return applyPulledBundle({
     gitDir: localInfo.gitDir,
     worktreeRoot: localInfo.worktreeRoot,
@@ -272,6 +286,7 @@ export async function teleportPull(options: TeleportPullOptions): Promise<Telepo
     ...(remoteTarget.runId !== undefined ? { runId: remoteTarget.runId } : {}),
     bundle,
     priorModel: resolvedLease?.handoff_model,
+    clean: cleanMode,
     localClient,
     options,
     resumeCloudBus: remoteTarget.transport === "cloud",

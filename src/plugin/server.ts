@@ -9,7 +9,9 @@ import {
   parseSessionId,
   parseTeleportBundle,
   releaseRemoteLease,
+  toSafeErrorSummary,
 } from "../core/index";
+import type { TeleportProgressEvent } from "../engine/index";
 import {
   captureWorkspace,
   inspectRepo,
@@ -18,8 +20,17 @@ import {
   readLeaseStore,
   readSessionLease,
 } from "../git/index";
-import { executeSlashTeleport, parsePluginOptions } from "./commands";
+import { DEFAULT_CLOUD_API_URL, normalizeCloudApiUrl } from "../transport/index";
+import { parsePluginOptions } from "./commands";
 import { TeleportRpc } from "./rpc";
+import {
+  handleLoginRpc,
+  handleOffloadRpc,
+  handlePullRpc,
+  handlePushRpc,
+  handleSessionsRpc,
+  type HandlerRuntime,
+} from "./server-handlers";
 
 export function createTeleportPlugin(): Plugin.Plugin {
   return Plugin.define({
@@ -27,25 +38,11 @@ export function createTeleportPlugin(): Plugin.Plugin {
     async setup(ctx) {
       const options = parsePluginOptions(ctx.options);
       const directory = ctx.location.directory;
+      const defaultCloudApiUrl = normalizeCloudApiUrl(
+        options.defaultCloudUrl ?? process.env["TELEPORT_CLOUD_URL"] ?? DEFAULT_CLOUD_API_URL,
+      );
 
-      // 1. Register /teleport slash command (push|pull|cloud|local|status)
-      const cmdReg = await ctx.command.transform((editor) => {
-        editor.add({
-          name: "teleport",
-          description: "Teleport live session and dirty workspace (push|pull|cloud|local|status)",
-          execute: async ({ sessionID, prompt }) => {
-            const summary = await executeSlashTeleport({
-              sessionId: sessionID,
-              directory,
-              text: prompt.text,
-              options,
-            });
-            await ctx.session.synthetic({ sessionID, text: summary });
-          },
-        });
-      });
-
-      // 2. Enforce single-writer lease on prompt admission for vacated sessions
+      // 1. Enforce single-writer lease on prompt admission for vacated local sessions
       const enforceGuard = options.enforcePromptLeaseGuard !== false;
       const hookReg = enforceGuard
         ? await ctx.session.hook("prompt", async (event) => {
@@ -60,7 +57,17 @@ export function createTeleportPlugin(): Plugin.Plugin {
           })
         : undefined;
 
-      // 3. Register TeleportRpc for pure HTTP/HTTPS/Tailscale BYO server transport
+      // 2. Register TeleportRpc for BYO HTTP/Tailscale server transport AND native ./tui UX
+      let emitProgress: (ev: TeleportProgressEvent) => void = () => {};
+      let emitLoginPrompt: (prompt: { readonly verification_uri: string; readonly user_code: string }) => void = () => {};
+      const rt: HandlerRuntime = {
+        directory,
+        options,
+        defaultCloudApiUrl,
+        onProgress: (ev) => emitProgress(ev),
+        onLoginPrompt: (prompt) => emitLoginPrompt(prompt),
+      };
+
       const rpcReg = await ctx.rpc.register(TeleportRpc, {
         receive: async (rawInput, callCtx) => {
           try {
@@ -146,9 +153,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
         status: async (_rawInput, callCtx) => {
           try {
             const info = await inspectRepo(directory);
-            const dirtyCount = info.porcelainStatus
-              .split("\n")
-              .filter((line) => line.trim().length > 0).length;
+            const dirtyCount = info.porcelainStatus.split("\n").filter((line) => line.trim().length > 0).length;
             return {
               directory: info.worktreeRoot,
               branch: info.branch,
@@ -162,10 +167,63 @@ export function createTeleportPlugin(): Plugin.Plugin {
             return callCtx.error("teleport_error", msg, { code });
           }
         },
+
+        push: async (rawInput, callCtx) => {
+          try {
+            return await handlePushRpc(rawInput, rt);
+          } catch (err) {
+            const safe = toSafeErrorSummary(err);
+            return callCtx.error("teleport_error", safe.message, { code: safe.code });
+          }
+        },
+        pull: async (rawInput, callCtx) => {
+          try {
+            return await handlePullRpc(rawInput, rt);
+          } catch (err) {
+            const safe = toSafeErrorSummary(err);
+            return callCtx.error("teleport_error", safe.message, { code: safe.code });
+          }
+        },
+        sessions: async (rawInput, callCtx) => {
+          try {
+            return await handleSessionsRpc(rawInput, rt);
+          } catch (err) {
+            const safe = toSafeErrorSummary(err);
+            return callCtx.error("teleport_error", safe.message, { code: safe.code });
+          }
+        },
+        offload: async (rawInput, callCtx) => {
+          try {
+            return await handleOffloadRpc(rawInput, rt);
+          } catch (err) {
+            const safe = toSafeErrorSummary(err);
+            return callCtx.error("teleport_error", safe.message, { code: safe.code });
+          }
+        },
+        login: async (rawInput, callCtx) => {
+          try {
+            return await handleLoginRpc(rawInput, rt);
+          } catch (err) {
+            const safe = toSafeErrorSummary(err);
+            return callCtx.error("teleport_error", safe.message, { code: safe.code });
+          }
+        },
       });
 
+      emitProgress = (ev) => {
+        void rpcReg.events.emit("progress", {
+          session_id: ev.sessionId,
+          operation: ev.operation,
+          stage: ev.stage,
+          message: ev.message,
+          ...(ev.runId !== undefined ? { run_id: ev.runId } : {}),
+        });
+      };
+      emitLoginPrompt = (prompt) => {
+        void rpcReg.events.emit("login_prompt", prompt);
+      };
+
       return async () => {
-        await cmdReg.dispose();
         await rpcReg.dispose();
         if (hookReg !== undefined) await hookReg.dispose();
       };

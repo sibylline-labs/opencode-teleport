@@ -8,6 +8,7 @@ export type CliCommand =
   | "push"
   | "pull"
   | "attach"
+  | "offload"
   | "status"
   | "help"
   | "version"
@@ -23,6 +24,7 @@ export type HelpTopic =
   | "push"
   | "pull"
   | "attach"
+  | "offload"
   | "status";
 
 const HELP_TOPICS = new Set<HelpTopic>([
@@ -34,6 +36,7 @@ const HELP_TOPICS = new Set<HelpTopic>([
   "push",
   "pull",
   "attach",
+  "offload",
   "status",
 ]);
 
@@ -46,6 +49,7 @@ export interface ParsedCliArgs {
   readonly invokedAs?: "cloud" | "local";
   readonly helpTopic?: HelpTopic;
   readonly sessionId?: string;
+  readonly sessionIds: readonly string[];
   readonly runId?: string;
   readonly localDir?: string;
   readonly serverUrl?: string;
@@ -62,6 +66,9 @@ export interface ParsedCliArgs {
   readonly attach: boolean;
   readonly noAttach: boolean;
   readonly noBrowser: boolean;
+  readonly clean: boolean;
+  readonly pause: boolean;
+  readonly allActive: boolean;
   readonly force: boolean;
   readonly dryRun: boolean;
   readonly json: boolean;
@@ -86,35 +93,41 @@ function parseCommand(raw: string | undefined): { readonly command: CliCommand; 
   if (raw === "pull") return { command: "pull" };
   if (raw === "local") return { command: "pull", invokedAs: "local" };
   if (raw === "attach") return { command: "attach" };
+  if (raw === "offload") return { command: "offload" };
   if (raw === "status") return { command: "status" };
   if (raw === "_remote-receive") return { command: "_remote-receive" };
   if (raw === "_remote-export") return { command: "_remote-export" };
   throw new TeleportError(
     "invalid_arguments",
-    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, status.`,
+    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, offload, status.`,
   );
 }
+
+const EMPTY_FLAGS = {
+  sessionIds: [] as string[],
+  attach: false,
+  noAttach: false,
+  noBrowser: false,
+  clean: false,
+  pause: false,
+  allActive: false,
+  force: false,
+  dryRun: false,
+  json: false,
+};
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const { command, invokedAs } = parseCommand(argv[0]);
   if (command === "help") {
     const helpTopic = argv[0] === "help" ? asHelpTopic(argv[1]) : undefined;
-    return {
-      command,
-      ...(helpTopic !== undefined ? { helpTopic } : {}),
-      attach: false,
-      noAttach: false,
-      noBrowser: false,
-      force: false,
-      dryRun: false,
-      json: false,
-    };
+    return { command, ...(helpTopic !== undefined ? { helpTopic } : {}), ...EMPTY_FLAGS };
   }
   if (command === "version") {
-    return { command, attach: false, noAttach: false, noBrowser: false, force: false, dryRun: false, json: false };
+    return { command, ...EMPTY_FLAGS };
   }
 
   let sessionId: string | undefined;
+  const sessionIds: string[] = [];
   let runId: string | undefined;
   let localDir: string | undefined;
   let serverUrl: string | undefined;
@@ -131,6 +144,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let attach = false;
   let noAttach = false;
   let noBrowser = false;
+  let clean = false;
+  let pause = false;
+  let allActive = false;
   let force = false;
   let dryRun = false;
   let json = false;
@@ -143,19 +159,17 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         command: "help",
         ...(invokedAs !== undefined ? { invokedAs } : {}),
         ...(helpTopic !== undefined ? { helpTopic } : {}),
-        attach: false,
-        noAttach: false,
-        noBrowser: false,
-        force: false,
-        dryRun: false,
-        json: false,
+        ...EMPTY_FLAGS,
       };
     }
     switch (arg) {
       case "--session":
-      case "-s":
-        sessionId = readFlagValue(argv, i++, arg);
+      case "-s": {
+        const val = readFlagValue(argv, i++, arg);
+        sessionId = val;
+        sessionIds.push(val);
         break;
+      }
       case "--run":
         runId = readFlagValue(argv, i++, arg);
         break;
@@ -212,10 +226,24 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         attach = true;
         break;
       case "--no-attach":
+      case "--bg":
+      case "--detach":
         noAttach = true;
         break;
       case "--no-browser":
         noBrowser = true;
+        break;
+      case "--clean":
+      case "--session-only":
+        clean = true;
+        break;
+      case "--pause":
+      case "--no-resume":
+        pause = true;
+        break;
+      case "--all":
+      case "--all-active":
+        allActive = true;
         break;
       case "--force":
         force = true;
@@ -227,7 +255,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         json = true;
         break;
       default:
-        if (command === "pull" && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
+        if ((command === "pull" || command === "attach") && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
           runId = arg;
           break;
         }
@@ -238,9 +266,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   return {
     command,
     ...(invokedAs !== undefined ? { invokedAs } : {}),
+    sessionIds,
     attach,
     noAttach,
     noBrowser,
+    clean,
+    pause,
+    allActive,
     force,
     dryRun,
     json,

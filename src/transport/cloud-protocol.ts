@@ -27,6 +27,12 @@ export interface CloudExportReply {
   readonly bundle: unknown;
 }
 
+export interface CloudAttachReply {
+  readonly attach_url: string;
+  readonly attach_password: string;
+  readonly expires_at: string;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -138,5 +144,20 @@ export function parseExportReply(raw: unknown): CloudExportReply {
     run_id: parseRunId(raw["run_id"], "run_id"),
     status: raw["status"],
     bundle: raw["bundle"],
+  };
+}
+
+export function parseAttachReply(raw: unknown, apiUrl: string, runId: RunId): CloudAttachReply {
+  if (!isRecord(raw) || typeof raw["token"] !== "string" || typeof raw["expires_at"] !== "string") {
+    throw new TeleportError("transport_error", "Cloud attach response missed required fields.", {
+      remoteUrl: apiUrl,
+      runId,
+    });
+  }
+  const rawUrl = typeof raw["attach_url"] === "string" ? raw["attach_url"] : `${apiUrl}/v1/demeter/runs/${runId}/opencode`;
+  return {
+    attach_url: normalizeCloudApiUrl(rawUrl),
+    attach_password: raw["token"],
+    expires_at: raw["expires_at"],
   };
 }

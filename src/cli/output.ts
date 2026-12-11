@@ -1,6 +1,11 @@
 import type { BusState } from "../bus/index";
 import { toSafeErrorSummary } from "../core/index";
-import type { TeleportPullResult, TeleportPushResult, TeleportStatusResult } from "../engine/index";
+import type {
+  TeleportOffloadResult,
+  TeleportPullResult,
+  TeleportPushResult,
+  TeleportStatusResult,
+} from "../engine/index";
 import type { CloudCredentialSummary } from "../transport/index";
 export { CLI_HELP_TEXT, CLI_VERSION, formatHelpText } from "./help";
 
@@ -85,6 +90,28 @@ export function formatCloudLoginResult(summary: CloudCredentialSummary, asJson: 
   if (summary.name !== undefined) lines.push(`  token:   ${summary.name}`);
   if (summary.scopes !== undefined && summary.scopes.length > 0) lines.push(`  scopes:  ${summary.scopes.join(", ")}`);
   if (summary.expiresAt !== undefined) lines.push(`  expires: ${summary.expiresAt}`);
+  return lines.join("\n");
+}
+
+export function formatOffloadResult(result: TeleportOffloadResult, asJson: boolean): string {
+  const safe = {
+    succeeded: result.succeeded.map((r) => ({
+      sessionId: r.sessionId,
+      ...(r.runId !== undefined ? { runId: r.runId } : {}),
+      remoteUrl: r.remoteUrl,
+      resumed: r.resumed,
+      clean: r.clean,
+    })),
+    failed: result.failed,
+  };
+  if (asJson) return JSON.stringify(safe, null, 2);
+  const lines = [`Offloaded ${result.succeeded.length} session(s) to Cloud (${result.failed.length} failed)`];
+  for (const ok of result.succeeded) {
+    lines.push(`  + ${ok.sessionId} -> ${ok.runId ?? ok.remoteUrl}${ok.resumed ? " (resumed)" : ""}`);
+  }
+  for (const err of result.failed) {
+    lines.push(`  x ${err.sessionId} [${err.code}]: ${err.message}`);
+  }
   return lines.join("\n");
 }
 

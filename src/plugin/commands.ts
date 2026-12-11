@@ -1,5 +1,6 @@
 import { isRunId, parseRunId, TeleportError, toSafeErrorSummary } from "../core/index";
 import { teleportPull, teleportPush, teleportStatus } from "../engine/index";
+import { discoverLocalOpenCodeServer, type OpenCodeServerConfig } from "../opencode/index";
 import { DEFAULT_CLOUD_API_URL, normalizeCloudApiUrl, type TransportKind } from "../transport/index";
 
 export interface TeleportPluginOptions {
@@ -50,13 +51,36 @@ export function parsePluginOptions(raw: Record<string, unknown>): TeleportPlugin
   };
 }
 
+export function resolvePluginLocalServer(
+  options: TeleportPluginOptions,
+  env: Record<string, string | undefined> = process.env,
+): OpenCodeServerConfig {
+  const explicitUrl = options.localServerUrl ?? env["OPENCODE_SERVER_URL"]?.trim();
+  const discovered = explicitUrl !== undefined && explicitUrl.length > 0 ? null : discoverLocalOpenCodeServer(env);
+  const url = explicitUrl !== undefined && explicitUrl.length > 0 ? explicitUrl : discovered?.url;
+  if (url === undefined) {
+    throw new TeleportError(
+      "config_missing",
+      "Could not locate local OpenCode server (checked plugin options, OPENCODE_SERVER_URL, and service.json).",
+    );
+  }
+  const password =
+    options.localServerPassword ??
+    (env["OPENCODE_SERVER_PASSWORD"] || undefined) ??
+    (env["OPENCODE_PASSWORD"] || undefined) ??
+    discovered?.password;
+  return { url, ...(password !== undefined ? { password } : {}) };
+}
+
 function splitTokens(text: string): string[] {
   const matches = text.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   return matches.map((t) => t.replace(/^["']|["']$/g, ""));
 }
 
-interface ParsedSlashArgs {
-  readonly action: "push" | "pull" | "status";
+export type SlashTeleportAction = "menu" | "push" | "pull" | "attach" | "offload" | "login" | "status";
+
+export interface ParsedSlashArgs {
+  readonly action: SlashTeleportAction;
   readonly invokedAs?: "cloud" | "local";
   readonly runId?: string;
   readonly remoteUrl?: string;
@@ -64,26 +88,40 @@ interface ParsedSlashArgs {
   readonly cloudUrl?: string;
   readonly sshHost?: string;
   readonly transport?: TransportKind;
+  readonly clean: boolean;
+  readonly background: boolean;
+  readonly pause: boolean;
+  readonly all: boolean;
   readonly force: boolean;
 }
 
 export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
   const tokens = splitTokens(text.trim());
-  const first = (tokens[0] ?? "status").toLowerCase();
+  const first = tokens[0]?.toLowerCase();
+  if (first === undefined) {
+    return { action: "menu", clean: false, background: false, pause: false, all: false, force: false };
+  }
+
   const invokedAs = first === "cloud" ? "cloud" : first === "local" ? "local" : undefined;
-  const action: "push" | "pull" | "status" =
+  const action: SlashTeleportAction =
     first === "push" || first === "cloud"
       ? "push"
       : first === "pull" || first === "local"
         ? "pull"
-        : first === "status"
-          ? "status"
-          : (() => {
-              throw new TeleportError(
-                "invalid_arguments",
-                `Unknown /teleport subcommand '${first}'. Use: /teleport push|pull|cloud|local|status.`,
-              );
-            })();
+        : first === "attach"
+          ? "attach"
+          : first === "offload"
+            ? "offload"
+            : first === "login"
+              ? "login"
+              : first === "status"
+                ? "status"
+                : (() => {
+                    throw new TeleportError(
+                      "invalid_arguments",
+                      `Unknown /teleport subcommand '${first}'. Use: /teleport [cloud|local|push|pull|attach|offload|login|status].`,
+                    );
+                  })();
 
   let runId: string | undefined;
   let remoteUrl: string | undefined;
@@ -91,12 +129,24 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
   let cloudUrl: string | undefined;
   let sshHost: string | undefined;
   let transport: TransportKind | undefined;
+  let clean = false;
+  let background = false;
+  let pause = false;
+  let all = false;
   let force = false;
 
   for (let i = 1; i < tokens.length; i++) {
     const arg = tokens[i]!;
     if (arg === "--force") {
       force = true;
+    } else if (arg === "--clean" || arg === "--session-only") {
+      clean = true;
+    } else if (arg === "--bg" || arg === "--detach" || arg === "--no-attach") {
+      background = true;
+    } else if (arg === "--pause" || arg === "--no-resume") {
+      pause = true;
+    } else if (arg === "--all" || arg === "--all-active") {
+      all = true;
     } else if (arg === "--run" && tokens[i + 1] !== undefined) {
       runId = tokens[++i];
     } else if (arg === "--remote" && tokens[i + 1] !== undefined) {
@@ -110,7 +160,7 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
     } else if (arg === "--transport" && tokens[i + 1] !== undefined) {
       const t = tokens[++i];
       if (t === "local" || t === "rpc" || t === "ssh" || t === "cloud") transport = t;
-    } else if (action === "pull" && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
+    } else if ((action === "pull" || action === "attach") && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
       runId = arg;
     }
   }
@@ -118,6 +168,10 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
   return {
     action,
     ...(invokedAs !== undefined ? { invokedAs } : {}),
+    clean,
+    background,
+    pause,
+    all,
     force,
     ...(runId !== undefined ? { runId } : {}),
     ...(remoteUrl !== undefined ? { remoteUrl } : {}),
@@ -136,13 +190,7 @@ export async function executeSlashTeleport(input: {
 }): Promise<string> {
   try {
     const parsed = parseSlashTeleportArgs(input.text);
-    const localUrl = input.options.localServerUrl ?? process.env["OPENCODE_SERVER_URL"];
-    const localPassword =
-      input.options.localServerPassword ??
-      (process.env["OPENCODE_SERVER_PASSWORD"] || undefined) ??
-      (process.env["OPENCODE_PASSWORD"] || undefined);
-
-    if (parsed.action === "status") {
+    if (parsed.action === "status" || parsed.action === "menu") {
       const status = await teleportStatus({ localDir: input.directory, sessionId: input.sessionId });
       const leaseState = status.sessionLease?.state ?? "local_active";
       const remoteHint = status.sessionLease?.remote ? ` -> ${status.sessionLease.remote.url}` : "";
@@ -150,13 +198,7 @@ export async function executeSlashTeleport(input: {
       return `Teleport status: branch=${status.branch} head=${status.headSha.slice(0, 8)} dirty=${status.dirtyCount} lease=${leaseState}${remoteHint}${runHint}`;
     }
 
-    if (localUrl === undefined) {
-      throw new TeleportError(
-        "config_missing",
-        "Set plugin option localServerUrl or env OPENCODE_SERVER_URL to run /teleport push|pull inside the server.",
-      );
-    }
-
+    const localServer = resolvePluginLocalServer(input.options);
     const remoteUrl = parsed.remoteUrl ?? input.options.defaultRemoteUrl ?? process.env["TELEPORT_REMOTE_URL"];
     const remoteDir = parsed.remoteDir ?? input.options.defaultRemoteDir ?? process.env["TELEPORT_REMOTE_DIR"];
     const remotePassword = input.options.defaultRemotePassword ?? process.env["TELEPORT_REMOTE_PASSWORD"];
@@ -175,7 +217,6 @@ export async function executeSlashTeleport(input: {
       parsed.cloudUrl !== undefined ||
       input.options.defaultTransport === "cloud" ||
       (parsed.invokedAs === "cloud" && !hasByo);
-
     const transport: TransportKind = isCloud
       ? "cloud"
       : (parsed.transport ?? input.options.defaultTransport ?? (sshHost !== undefined ? "ssh" : "rpc"));
@@ -190,7 +231,7 @@ export async function executeSlashTeleport(input: {
       const res = await teleportPush({
         sessionId: input.sessionId,
         localDir: input.directory,
-        localServer: { url: localUrl, ...(localPassword !== undefined ? { password: localPassword } : {}) },
+        localServer,
         remote: isCloud
           ? { url: cloudApiUrl, directory: "", transport: "cloud", cloudApiUrl }
           : {
@@ -200,6 +241,8 @@ export async function executeSlashTeleport(input: {
               ...(remotePassword !== undefined ? { password: remotePassword } : {}),
               ...(sshHost !== undefined ? { sshHost } : {}),
             },
+        clean: parsed.clean,
+        resume: !parsed.pause,
         force: parsed.force,
         ...(input.options.maxUntrackedBytes !== undefined
           ? { limits: { maxUntrackedTotalBytes: input.options.maxUntrackedBytes } }
@@ -213,7 +256,7 @@ export async function executeSlashTeleport(input: {
       sessionId: input.sessionId,
       ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
       localDir: input.directory,
-      localServer: { url: localUrl, ...(localPassword !== undefined ? { password: localPassword } : {}) },
+      localServer,
       ...(isCloud
         ? {
             remote: {
@@ -235,6 +278,7 @@ export async function executeSlashTeleport(input: {
               },
             }
           : {}),
+      clean: parsed.clean,
       force: parsed.force,
       ...(input.options.maxUntrackedBytes !== undefined
         ? { limits: { maxUntrackedTotalBytes: input.options.maxUntrackedBytes } }

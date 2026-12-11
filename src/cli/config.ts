@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRunId, TeleportError } from "../core/index";
-import type { OpenCodeServerConfig } from "../opencode/index";
+import { discoverLocalOpenCodeServer, type OpenCodeServerConfig } from "../opencode/index";
 import { DEFAULT_CLOUD_API_URL, normalizeCloudApiUrl, type RemoteTarget, type TransportKind } from "../transport/index";
 import type { ParsedCliArgs } from "./args";
 
@@ -71,15 +71,21 @@ export function resolveLocalServerConfig(
   env: Record<string, string | undefined> = process.env,
 ): OpenCodeServerConfig {
   const fileCfg = readRepoConfig(localDir);
-  const url = args.serverUrl ?? env["OPENCODE_SERVER_URL"] ?? fileCfg.serverUrl;
+  const explicitUrl = args.serverUrl ?? env["OPENCODE_SERVER_URL"] ?? fileCfg.serverUrl;
+  const discovered =
+    explicitUrl !== undefined && explicitUrl.trim().length > 0 ? null : discoverLocalOpenCodeServer(env);
+  const url = explicitUrl !== undefined && explicitUrl.trim().length > 0 ? explicitUrl : discovered?.url;
   if (url === undefined || url.trim().length === 0) {
     throw new TeleportError(
       "config_missing",
-      "Local OpenCode server URL is required. Pass --server <url> or set OPENCODE_SERVER_URL.",
+      "Local OpenCode server URL is required. Pass --server <url>, set OPENCODE_SERVER_URL, or start 'opencode serve --service'.",
     );
   }
   const password =
-    nonEmpty(args.password) ?? nonEmpty(env["OPENCODE_SERVER_PASSWORD"]) ?? nonEmpty(env["OPENCODE_PASSWORD"]);
+    nonEmpty(args.password) ??
+    nonEmpty(env["OPENCODE_SERVER_PASSWORD"]) ??
+    nonEmpty(env["OPENCODE_PASSWORD"]) ??
+    discovered?.password;
   return {
     url,
     ...(password !== undefined ? { password } : {}),

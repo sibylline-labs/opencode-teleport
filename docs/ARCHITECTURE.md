@@ -6,11 +6,11 @@ The package is partitioned into eight isolated planes under `src/`:
 
 1. `src/core/` — Runtime-agnostic pure logic: types, branded IDs, `teleport-bundle@1` validation, secret scanner, pure POSIX ustar+gzip archive codec, lease FSM, and closed error catalog.
 2. `src/git/` — Argv-only git subprocess execution, workspace capture, transactional workspace materialization with backup/rollback, and `O_EXCL`-locked `.git/teleport-leases.json` persistence.
-3. `src/opencode/` — OpenCode V2 server HTTP client (`interrupt?resume=false`, `wait`, `export`, `import` with `409` backup-delete-import-rollback) and CLI fallback/attach command builder (`opencode --server <url> --session <id>`).
-4. `src/transport/` — Pluggable `TeleportTransport` interface with `byo-local`, `byo-rpc` (`/api/rpc/opencode-teleport/*`), `byo-ssh`, and Sibylline Cloud (`cloud-credentials`, `cloud-auth`, `cloud-protocol`, `cloud-transport`) adapters.
-5. `src/engine/` — Transactional `teleportPush`, `teleportPull`, and `teleportStatus` orchestrators.
-6. `src/plugin/` — OpenCode V2 server plugin (`Plugin.define`) registering `/teleport`, prompt-admission lease enforcement (`session.hook("prompt")`), and `TeleportRpc` (`Rpc.define`).
-7. `src/cli/` + `bin/teleport.ts` — Standalone `teleport` CLI (`login`, `logout`, `whoami`, `push`, `pull`, `cloud`, `local`, `attach`, `status`).
+3. `src/opencode/` — OpenCode V2 server HTTP client (`interrupt?resume=false`, `wait`, `export`, `import` with `409` backup-delete-import-rollback, active session listing, remote auto-resume prompt), `$XDG_STATE_HOME/opencode/service.json` local daemon auto-discovery, and CLI fallback/attach command builder (`opencode --server <url> --session <id>`).
+4. `src/transport/` — Pluggable `TeleportTransport` interface with `byo-local`, `byo-rpc` (`/api/rpc/opencode-teleport/*`), `byo-ssh`, and Sibylline Cloud (`cloud-credentials`, `cloud-auth`, `cloud-protocol`, `cloud-transport` including on-demand DAT minting via `/v1/demeter/runs/:id/attach`) adapters.
+5. `src/engine/` — Transactional `teleportPush` (with `--clean` transcript-only mode and busy-session auto-resume), `teleportPull` (worktree-preserving on clean leases), `teleportOffload`, `resolveAttachInfo`, and `teleportStatus` orchestrators.
+6. `src/plugin/` — OpenCode V2 server plugin (`.`: prompt-admission lease enforcement and `TeleportRpc` methods/progress events) and native TUI plugin (`./tui`: `/teleport` slash command, Command Palette entries, interactive picker, live progress toasts, footer status badge, and secret-free Rex handoff).
+7. `src/cli/` + `bin/teleport.ts` — Standalone `teleport` CLI (`login`, `logout`, `whoami`, `push`, `pull`, `cloud`, `local`, `attach`, `offload`, `status`).
 8. `src/bus/` — Optional handoff of the session's [eris](https://github.com/sibylline-labs/eris) event bus subscriptions, through the `eris` CLI.
 
 ## Event Bus Handoff

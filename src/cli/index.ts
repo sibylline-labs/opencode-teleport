@@ -7,6 +7,7 @@ export {
   formatCloudLoginResult,
   formatErrorOutput,
   formatHelpText,
+  formatOffloadResult,
   formatPullResult,
   formatPushResult,
   formatStatusResult,

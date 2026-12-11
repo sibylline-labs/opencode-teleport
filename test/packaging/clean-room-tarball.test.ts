@@ -224,10 +224,11 @@ describe("clean-room npm-pack tarball and verbatim README CLI verification", () 
         "-e",
         [
           'const root = await import("@sibylline-labs/opencode-teleport");',
+          'const tui = await import("@sibylline-labs/opencode-teleport/tui");',
           'const rpc = await import("@sibylline-labs/opencode-teleport/rpc");',
           'const core = await import("@sibylline-labs/opencode-teleport/core");',
           'const cli = await import("@sibylline-labs/opencode-teleport/cli");',
-          'if (typeof root.default !== "object" || typeof rpc.TeleportRpc !== "object") throw new Error("missing plugin exports");',
+          'if (typeof root.default !== "object" || typeof tui.default !== "object" || typeof rpc.TeleportRpc !== "object") throw new Error("missing plugin exports");',
           'if (typeof core.parseTeleportBundle !== "function" || typeof cli.runCli !== "function") throw new Error("missing core/cli exports");',
           'console.log(JSON.stringify({ version: cli.CLI_VERSION, ok: true }));',
         ].join(" "),

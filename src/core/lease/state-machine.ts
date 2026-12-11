@@ -7,6 +7,8 @@ export const DEFAULT_IN_FLIGHT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type LeaseState = "local_active" | "handing_off" | "handed_off" | "remote_active" | "released";
 
+export type WorkspaceMode = "full" | "clean";
+
 export interface LeaseRemoteRef {
   readonly url: string;
   readonly directory: string;
@@ -28,6 +30,7 @@ export interface SessionLeaseRecord {
   readonly handoff_head_sha: CommitSha | null;
   readonly handoff_fingerprint: string | null;
   readonly handoff_model?: SessionModelRef | null;
+  readonly workspace_mode?: WorkspaceMode;
   readonly updated_at: string;
 }
 
@@ -118,6 +121,7 @@ export function commitLocalHandoff(
     readonly handoffHeadSha: CommitSha;
     readonly handoffFingerprint: string;
     readonly handoffModel?: SessionModelRef | null;
+    readonly workspaceMode?: WorkspaceMode;
     readonly nowIso: string;
   },
 ): SessionLeaseRecord {
@@ -140,6 +144,7 @@ export function commitLocalHandoff(
     handoff_head_sha: input.handoffHeadSha,
     handoff_fingerprint: input.handoffFingerprint,
     ...(input.handoffModel != null ? { handoff_model: input.handoffModel } : {}),
+    ...(input.workspaceMode !== undefined ? { workspace_mode: input.workspaceMode } : {}),
     updated_at: input.nowIso,
   };
 }
@@ -166,7 +171,7 @@ export function assertLocalCanWrite(current: SessionLeaseRecord | undefined, ses
   if (current.state === "handed_off" || current.state === "released") {
     throw new TeleportError(
       "lease_handed_off",
-      `Session ${sessionId} is ${current.state} (active writer is ${current.remote?.url ?? "another host"}). Pull the session back before writing here.`,
+      `Session ${sessionId} is ${current.state} (active writer is ${current.remote?.url ?? "another host"}). Run /teleport attach or /teleport pull before writing here.`,
       {
         sessionId,
         ...(current.lease_id !== null ? { leaseId: current.lease_id } : {}),
@@ -190,6 +195,7 @@ export function assertLocalCanPull(
   }
   if (
     !input.force &&
+    current.workspace_mode !== "clean" &&
     current.handoff_fingerprint !== null &&
     current.handoff_fingerprint !== input.currentFingerprint
   ) {

@@ -4,6 +4,7 @@ export {
   computeWorkspaceFingerprint,
   inspectRepo,
   listUntrackedPaths,
+  resolveDefaultOriginBranch,
   type GitRepoInspection,
 } from "./inspect";
 export {

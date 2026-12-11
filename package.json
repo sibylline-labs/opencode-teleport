@@ -35,6 +35,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./tui": {
+      "types": "./src/plugin/tui.ts",
+      "default": "./src/plugin/tui.ts"
+    },
     "./rpc": {
       "types": "./src/plugin/rpc.ts",
       "default": "./src/plugin/rpc.ts"
