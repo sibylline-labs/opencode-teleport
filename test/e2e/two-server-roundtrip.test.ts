@@ -518,4 +518,112 @@ describe("live two-server opencode serve round-trip E2E", () => {
     },
     30_000,
   );
+
+  // admits: integration: proves live opencode serve GET /api/model + teleportPull remaps opencode/gemini-4-hydrogen to google/gemini-4-hydrogen and resets unsupported variants via POST /api/session/:id/model
+  e2eTest(
+    "remaps unavailable opencode/* cloud model to enabled local google/* provider on live opencode serve pull",
+    async () => {
+      const root = mkdtempSync(`${TMP_BASE}/tpt-e2e-model-`);
+      tempDirs.push(root);
+      const { local } = await createLinkedPair(root);
+      const srv = await startOpencodeServer({
+        root,
+        name: "model-local",
+        repo: local,
+        password: "pw-model",
+        extraEnv: {
+          GOOGLE_GENERATIVE_AI_API_KEY: "dummy-e2e-probe-key",
+          OPENCODE_API_KEY: "",
+          ANTHROPIC_API_KEY: "",
+          OPENAI_API_KEY: "",
+        },
+      });
+
+      // Wait for live /api/model catalog to finish initializing google provider entries
+      let hasGoogleHydro = false;
+      for (let i = 0; i < 30; i++) {
+        const models = await srv.client.listModels(local);
+        if (models?.some((m) => m.providerID === "google" && m.id === "gemini-4-hydrogen" && m.enabled)) {
+          hasGoogleHydro = true;
+          break;
+        }
+        await Bun.sleep(200);
+      }
+      expect(hasGoogleHydro).toBe(true);
+
+      // Capture a valid OpenCode V2 session export shape from the live server, then remove it locally
+      const sid = await createSessionWithTurns(srv, "Cloud Model Remap Session", ["echo from-cloud"]);
+      const exported = await srv.client.exportSession(sid, local);
+      await srv.client.deleteSession(sid, local);
+      const headSha = (await inspectRepo(local)).headSha;
+
+      const makeTransport = (model: Record<string, unknown>) => ({
+        kind: "local" as const,
+        pushBundle: async () => {
+          throw new Error("unused");
+        },
+        pullBundle: async () => ({
+          version: "teleport-bundle@1" as const,
+          repo: { remote_url: null, branch: "main", base_sha: headSha, head_sha: headSha },
+          git_bundle: null,
+          worktree_patch: "",
+          untracked_archive: null,
+          session: {
+            info: { ...exported.info, model },
+            messages: exported.messages,
+          },
+          lease: {
+            lease_id: "tpt_livemodel00001" as never,
+            from_host: "cloud-host",
+            issued_at: new Date().toISOString(),
+          },
+        }),
+        remoteStatus: async () => {
+          throw new Error("unused");
+        },
+      });
+
+      // 1. Remap opencode/gemini-4-hydrogen (xhigh) -> google/gemini-4-hydrogen (xhigh)
+      const pulled = await teleportPull({
+        sessionId: sid,
+        localDir: local,
+        localServer: { url: srv.url, password: srv.password },
+        remote: { url: srv.url, directory: local, transport: "local" },
+        force: true,
+        transport: makeTransport({ id: "gemini-4-hydrogen", providerID: "opencode", variant: "xhigh" }),
+      });
+      expect(pulled.modelRemap).toEqual({
+        from: { id: "gemini-4-hydrogen", providerID: "opencode", variant: "xhigh" },
+        to: { id: "gemini-4-hydrogen", providerID: "google", variant: "xhigh" },
+      });
+      expect(pulled.modelWarning).toBeUndefined();
+      const afterRemap = await srv.client.exportSession(sid, local);
+      expect(afterRemap.info["model"]).toEqual({
+        id: "gemini-4-hydrogen",
+        providerID: "google",
+        variant: "xhigh",
+      });
+
+      // 2. Drop unsupported variant on same provider -> OpenCode resets variant to "default"
+      const pulledDrop = await teleportPull({
+        sessionId: sid,
+        localDir: local,
+        localServer: { url: srv.url, password: srv.password },
+        remote: { url: srv.url, directory: local, transport: "local" },
+        force: true,
+        transport: makeTransport({ id: "gemini-4-hydrogen", providerID: "google", variant: "bogus-tier" }),
+      });
+      expect(pulledDrop.modelRemap).toEqual({
+        from: { id: "gemini-4-hydrogen", providerID: "google", variant: "bogus-tier" },
+        to: { id: "gemini-4-hydrogen", providerID: "google" },
+      });
+      const afterDrop = await srv.client.exportSession(sid, local);
+      expect(afterDrop.info["model"]).toEqual({
+        id: "gemini-4-hydrogen",
+        providerID: "google",
+        variant: "default",
+      });
+    },
+    30_000,
+  );
 });

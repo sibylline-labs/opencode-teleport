@@ -32,6 +32,10 @@ src/
     lease/
       state-machine.ts        # Single-writer lease transition funnel & invariants
       index.ts
+    session/
+      model.ts                # Local model catalog resolution (keep/remap/variant-drop/unavailable) & formatters
+      transcript.ts           # Pre-compaction trim, lossless pull stitch, and credential redaction
+      index.ts
   git/                        # Plane 2: Git execution, workspace capture/materialize, atomic lease store
     index.ts
     exec.ts                   # Argv-only Bun.spawn git runner
@@ -42,7 +46,8 @@ src/
   opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client & service discovery
     index.ts
     auth.ts                   # Origin-bound Basic auth header builder
-    client.ts                 # Quiesce (interrupt + wait), export, replace-import, active sessions, prompt resume
+    client.ts                 # Quiesce (interrupt + wait), export, replace-import, model catalog, active sessions, prompt resume
+    models.ts                 # GET /api/model catalog & plugin RPC error decoders
     sessions.ts               # Active & session-list payload parsers
     service-discovery.ts      # Auto-discovery of live $XDG_STATE_HOME/opencode/service.json
     cli-fallback.ts           # CLI export/import fallback & attach command builder
@@ -64,6 +69,8 @@ src/
     progress.ts               # Structured progress event types
     push.ts                   # Push orchestrator (--clean, busy auto-resume, progress events)
     pull.ts                   # Pull orchestrator (worktree-preserving on clean leases)
+    pull-model.ts             # Post-import local model lookup, provider remap & fallback warnings
+    pull-target.ts            # Pull target, handed-off lease lookup & transport builder
     offload.ts                # Multi-session batch offload & on-demand attach resolution
     status.ts
   plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC + native ./tui)

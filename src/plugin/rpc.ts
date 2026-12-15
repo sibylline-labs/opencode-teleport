@@ -157,6 +157,8 @@ export const TeleportRpc = Rpc.define({
           head_sha: { type: "string" },
           message_count: { type: "number" },
           clean: { type: "boolean" },
+          model_remap: { type: "object" },
+          model_warning: { type: "string" },
           bus: { type: "string" },
         },
         required: ["session_id", "lease_id", "branch", "head_sha", "message_count", "clean"],

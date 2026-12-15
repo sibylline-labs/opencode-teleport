@@ -14,6 +14,7 @@ export {
   type OpenCodeClientOptions,
   type OpenCodeServerInfo,
 } from "./client";
+export { parseModelCatalog } from "./models";
 export {
   discoverLocalOpenCodeServer,
   resolveOpenCodeServiceFilePath,

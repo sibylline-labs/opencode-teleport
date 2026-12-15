@@ -151,6 +151,8 @@ export async function handlePullRpc(rawInput: unknown, rt: HandlerRuntime): Prom
     head_sha: res.headSha,
     message_count: res.messageCount,
     clean: res.clean,
+    ...(res.modelRemap !== undefined ? { model_remap: res.modelRemap } : {}),
+    ...(res.modelWarning !== undefined ? { model_warning: res.modelWarning } : {}),
     ...(res.bus !== undefined ? { bus: res.bus } : {}),
   };
 }
