@@ -4,13 +4,8 @@ import type { ParsedSlashArgs } from "./commands";
 import { TeleportRpc } from "./rpc";
 import { runLoginFlow } from "./tui-attach";
 import {
-  buildDashRunUrl,
-  buildSelfAttachCommand,
-  copyTextToClipboard,
-  openAttachedInRex,
-  openExternalUrl,
-  resolveRexBinary,
-  type AttachHandoffTarget,
+  buildDashRunUrl, buildSelfAttachCommand, copyTextToClipboard, openAttachedInRex,
+  openExternalUrl, resolveRexBinary, type AttachHandoffTarget,
 } from "./tui-handoff";
 import type { ProgressController } from "./tui-progress";
 import { resyncSessionAfterPull } from "./tui-reopen";
@@ -57,6 +52,7 @@ interface PullRpcOut {
   readonly head_sha: string;
   readonly message_count: number;
   readonly clean: boolean;
+  readonly resumed?: boolean;
   readonly model_remap?: ModelRemapInfo;
   readonly model_warning?: string;
 }
@@ -260,6 +256,7 @@ export async function runPullAction(
         ...(sessionId !== undefined ? { session_id: sessionId } : {}),
         ...(parsed.runId !== undefined ? { run_id: parsed.runId } : {}),
         clean: parsed.clean,
+        resume: !parsed.pause,
         force: parsed.force,
         ...(parsed.remoteUrl !== undefined ? { remote_url: parsed.remoteUrl } : {}),
         ...(parsed.remoteDir !== undefined ? { remote_dir: parsed.remoteDir } : {}),
@@ -282,7 +279,8 @@ export async function runPullAction(
     const snap = (await rpc.sessions({ current_session_id: res.session_id }, callOpts).catch(() => null)) as SessionsSnapshot | null;
     if (snap !== null) cb.syncLeases(snap.leases);
     const modelSuffix = res.model_remap !== undefined ? ` · model ${formatModelRemap(res.model_remap)}` : "";
-    const msg = `${res.branch} (${res.head_sha.slice(0, 8)}) · ${res.message_count} messages${res.clean ? " · transcript only" : ""}${modelSuffix}`;
+    const resumeSuffix = res.resumed ? " · resumed" : "";
+    const msg = `${res.branch} (${res.head_sha.slice(0, 8)}) · ${res.message_count} messages${res.clean ? " · transcript only" : ""}${modelSuffix}${resumeSuffix}`;
     context.ui.toast.show({
       title: "Pulled Back Locally",
       message: res.model_warning !== undefined ? `${msg} · ${res.model_warning}` : msg,

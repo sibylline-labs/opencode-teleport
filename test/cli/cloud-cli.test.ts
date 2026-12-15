@@ -50,6 +50,7 @@ function startMockLocalOpenCode(
 ) {
   const sessions = new Map(initial);
   const modelUpdates: Array<{ sessionId: string; model: unknown }> = [];
+  const prompts: Array<{ sessionId: string; text: string }> = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -60,6 +61,12 @@ function startMockLocalOpenCode(
       }
       if (req.method === "POST" && /^\/api\/session\/[^/]+\/interrupt$/.test(url.pathname)) {
         return Response.json({ interrupted: false });
+      }
+      const prm = /^\/api\/session\/([^/]+)\/prompt$/.exec(url.pathname);
+      if (req.method === "POST" && prm) {
+        const body = (await req.json()) as { text?: string };
+        prompts.push({ sessionId: prm[1]!, text: body.text ?? "" });
+        return new Response(null, { status: 204 });
       }
       const mod = /^\/api\/session\/([^/]+)\/model$/.exec(url.pathname);
       if (req.method === "POST" && mod) {
@@ -96,7 +103,7 @@ function startMockLocalOpenCode(
     },
   });
   servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, sessions, modelUpdates };
+  return { url: `http://127.0.0.1:${server.port}`, sessions, modelUpdates, prompts };
 }
 
 async function setupGithubRepo(root: string) {
@@ -672,5 +679,129 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
     );
     expect(warnTextCode).toBe(0);
     expect(warnTextOut.join("\n")).toContain("warning:  Session model opencode/cloud-only-model (high)");
+  });
+
+  // admits: integration: proves teleport local/pull auto-resumes interrupted mid-turn cloud sessions locally after model remap, respects --pause, skips completed sessions, and never prompts when modelWarning is set
+  test("auto-resumes interrupted mid-turn cloud sessions locally unless --pause, completed, or model unavailable", async () => {
+    const root = makeTempDir("tpt-cloud-pull-resume-");
+    const { local, cloudSandbox } = await setupGithubRepo(root);
+    const baseSha = (await inspectRepo(local)).headSha;
+    const cap = await captureWorkspace({ cwd: cloudSandbox, baseSha });
+
+    let nextOutcome: string = "interrupted";
+    let nextModel: { readonly id: string; readonly providerID: string; readonly variant?: string } = {
+      id: "gemini-4-hydrogen",
+      providerID: "opencode",
+      variant: "default",
+    };
+
+    const localServer = startMockLocalOpenCode(new Map(), {
+      models: [
+        {
+          id: "gemini-4-hydrogen",
+          providerID: "google",
+          enabled: true,
+          variants: [{ id: "low" }, { id: "high" }],
+        },
+      ],
+    });
+
+    const mockCloud = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === `/v1/demeter/runs/${RUN_ID}/export`) {
+          const bundle: TeleportBundleV1 = {
+            version: TELEPORT_BUNDLE_VERSION,
+            repo: { ...cap.repo, remote_url: "https://github.com/acme/teleport-demo.git" },
+            git_bundle: cap.git_bundle,
+            worktree_patch: cap.worktree_patch,
+            untracked_archive: cap.untracked_archive,
+            session: {
+              info: { id: SESSION_ID, outcome: nextOutcome, model: nextModel },
+              messages:
+                nextOutcome === "succeeded"
+                  ? [{ id: "m1", type: "assistant", finish: "stop" }]
+                  : [{ id: "m1", type: "assistant", finish: "error", error: { type: "aborted" } }],
+            },
+            lease: {
+              lease_id: `tpt_${RUN_ID}` as TeleportBundleV1["lease"]["lease_id"],
+              from_host: `demeter:${RUN_ID}`,
+              issued_at: new Date().toISOString(),
+            },
+          };
+          return Response.json({ run_id: RUN_ID, status: "succeeded", bundle });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(mockCloud);
+    const cloudUrl = `http://127.0.0.1:${mockCloud.port}`;
+    const env = { TELEPORT_CLOUD_TOKEN: BEARER, TELEPORT_CLOUD_URL: cloudUrl };
+
+    // 1. Default pull of interrupted run: remaps model AND sends continuation prompt (resumed: true)
+    const out1: string[] = [];
+    const code1 = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--json"],
+      { stdout: (l) => out1.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(code1).toBe(0);
+    const parsed1 = JSON.parse(out1.join("\n")) as { resumed: boolean; modelRemap?: unknown };
+    expect(parsed1.resumed).toBe(true);
+    expect(parsed1.modelRemap).toBeDefined();
+    expect(localServer.modelUpdates).toHaveLength(1);
+    expect(localServer.prompts).toHaveLength(1);
+    expect(localServer.prompts[0]!.sessionId).toBe(SESSION_ID);
+    expect(localServer.prompts[0]!.text).toContain("Continue your in-progress task");
+
+    // 2. Text output surfaces `resumed:  yes`
+    localServer.prompts.length = 0;
+    const textOut: string[] = [];
+    const textCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force"],
+      { stdout: (l) => textOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(textCode).toBe(0);
+    expect(textOut.join("\n")).toContain("resumed:  yes");
+    expect(localServer.prompts).toHaveLength(1);
+
+    // 3. --pause suppresses auto-resume even when interrupted
+    localServer.prompts.length = 0;
+    const pausedOut: string[] = [];
+    const pausedCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force", "--pause", "--json"],
+      { stdout: (l) => pausedOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(pausedCode).toBe(0);
+    expect((JSON.parse(pausedOut.join("\n")) as { resumed: boolean }).resumed).toBe(false);
+    expect(localServer.prompts).toHaveLength(0);
+
+    // 4. Unavailable local model suppresses auto-resume so we never kick a doomed turn
+    nextModel = { id: "cloud-only-model", providerID: "opencode" };
+    localServer.prompts.length = 0;
+    const warnOut: string[] = [];
+    const warnCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force", "--json"],
+      { stdout: (l) => warnOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(warnCode).toBe(0);
+    const warnParsed = JSON.parse(warnOut.join("\n")) as { resumed: boolean; modelWarning?: string };
+    expect(warnParsed.modelWarning).toBeDefined();
+    expect(warnParsed.resumed).toBe(false);
+    expect(localServer.prompts).toHaveLength(0);
+
+    // 5. Completed session (outcome="succeeded") does not auto-resume
+    nextModel = { id: "gemini-4-hydrogen", providerID: "opencode", variant: "default" };
+    nextOutcome = "succeeded";
+    localServer.prompts.length = 0;
+    const doneOut: string[] = [];
+    const doneCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force", "--json"],
+      { stdout: (l) => doneOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(doneCode).toBe(0);
+    expect((JSON.parse(doneOut.join("\n")) as { resumed: boolean }).resumed).toBe(false);
+    expect(localServer.prompts).toHaveLength(0);
   });
 });

@@ -1,8 +1,8 @@
 import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
-  assertLocalCanPull, parseRunId, parseSessionId, parseTeleportBundle,
-  reclaimLocalLease, TeleportError, type CommitSha, type LeaseId,
-  type ModelRemapInfo, type RunId, type SessionId,
+  assertLocalCanPull, AUTO_RESUME_PROMPT, isInterruptedSessionExport, parseRunId,
+  parseSessionId, parseTeleportBundle, reclaimLocalLease, TeleportError,
+  type CommitSha, type LeaseId, type ModelRemapInfo, type RunId, type SessionId,
   type SessionModelRef, type TeleportBundleV1, type TeleportLimits,
 } from "../core/index";
 import {
@@ -30,6 +30,8 @@ export interface TeleportPullOptions {
   readonly localServer: OpenCodeServerConfig;
   readonly remote?: Partial<RemoteTarget>;
   readonly clean?: boolean;
+  /** Auto-resume interrupted mid-turn sessions locally after pull (default: true). */
+  readonly resume?: boolean;
   readonly force?: boolean;
   readonly limits?: Partial<TeleportLimits>;
   readonly localClient?: OpenCodeServerClient;
@@ -48,6 +50,8 @@ export interface TeleportPullResult {
   readonly messageCount: number;
   readonly porcelainStatus: string;
   readonly clean: boolean;
+  /** True when an interrupted remote/cloud turn was automatically kicked to continue locally. */
+  readonly resumed: boolean;
   /** Model remapping applied after import when the session's provider or variant needed adjustment locally. */
   readonly modelRemap?: ModelRemapInfo;
   /** Warning emitted when the imported session's model could not be mapped to an enabled local provider. */
@@ -111,11 +115,32 @@ async function applyPulledBundle(params: {
     result: undefined,
   }));
   const finalInfo = await inspectRepo(targetDir);
+  const busOutcome = params.resumeCloudBus ? await resumeBus(params.options, finalInfo.worktreeRoot, params.sessionId) : {};
+  const shouldResume =
+    (params.options.resume ?? true) &&
+    isInterruptedSessionExport(params.bundle.session) &&
+    modelOutcome.modelWarning === undefined;
+  let resumed = false;
+  if (shouldResume) {
+    params.options.onProgress?.({
+      operation: "pull",
+      sessionId: params.sessionId,
+      stage: "resuming",
+      message: "Resuming interrupted turn locally…",
+      ...(params.runId !== undefined ? { runId: params.runId } : {}),
+    });
+    try {
+      await params.localClient.sendPrompt(params.sessionId, AUTO_RESUME_PROMPT, targetDir);
+      resumed = true;
+    } catch {
+      resumed = false;
+    }
+  }
   params.options.onProgress?.({
     operation: "pull",
     sessionId: params.sessionId,
     stage: "completed",
-    message: "Pulled session back locally.",
+    message: resumed ? "Pulled session back locally and resumed." : "Pulled session back locally.",
     ...(params.runId !== undefined ? { runId: params.runId } : {}),
   });
   return {
@@ -127,8 +152,9 @@ async function applyPulledBundle(params: {
     messageCount: params.bundle.session.messages.length,
     porcelainStatus: finalInfo.porcelainStatus,
     clean: params.clean,
+    resumed,
     ...modelOutcome,
-    ...(params.resumeCloudBus ? await resumeBus(params.options, finalInfo.worktreeRoot, params.sessionId) : {}),
+    ...busOutcome,
   };
 }
 

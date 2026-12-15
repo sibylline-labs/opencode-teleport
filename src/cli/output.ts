@@ -65,6 +65,9 @@ export function formatPullResult(result: TeleportPullResult, asJson: boolean): s
   if (result.modelWarning !== undefined) {
     lines.push(`  warning:  ${result.modelWarning}`);
   }
+  if (result.resumed) {
+    lines.push("  resumed:  yes");
+  }
   lines.push(...busLine(result.bus, "messages: "));
   return lines.join("\n");
 }

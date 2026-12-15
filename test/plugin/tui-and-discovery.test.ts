@@ -521,6 +521,7 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
             head_sha: "a".repeat(40),
             message_count: 4,
             clean: true,
+            resumed: true,
             model_remap: {
               from: { id: "gemini-4-hydrogen", providerID: "opencode", variant: "xhigh" },
               to: { id: "gemini-4-hydrogen", providerID: "google", variant: "xhigh" },

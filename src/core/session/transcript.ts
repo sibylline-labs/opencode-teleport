@@ -261,6 +261,33 @@ export function redactSessionCredentials(session: SessionExportPayload): RedactS
   };
 }
 
+/** Shared continuation prompt sent after teleporting an active/interrupted turn to its destination host. */
+export const AUTO_RESUME_PROMPT =
+  "Session teleported seamlessly to this host. Continue your in-progress task from where you left off.";
+
+const BOOKKEEPING_MESSAGE_TYPES = new Set(["idle", "model-switched"]);
+
+/**
+ * Returns true when an exported OpenCode V2 session was interrupted mid-turn before export —
+ * either via `info.outcome === "interrupted"` or because the latest substantive assistant
+ * message ended with `finish: "error"` and `error.type === "aborted"`.
+ */
+export function isInterruptedSessionExport(session: SessionExportPayload): boolean {
+  const outcome = session.info["outcome"];
+  if (outcome === "interrupted") return true;
+  if (outcome === "succeeded") return false;
+  for (let i = session.messages.length - 1; i >= 0; i--) {
+    const msg = session.messages[i];
+    if (!isRecord(msg)) continue;
+    const type = typeof msg["type"] === "string" ? msg["type"] : undefined;
+    if (type !== undefined && BOOKKEEPING_MESSAGE_TYPES.has(type)) continue;
+    if (type !== "assistant" && msg["role"] !== "assistant") return false;
+    const err = msg["error"];
+    return msg["finish"] === "error" && isRecord(err) && err["type"] === "aborted";
+  }
+  return false;
+}
+
 /**
  * Cloud sandboxes materialize commits with `git checkout -f -B <branch> <head>`, which fails if
  * `branch` is literal `"HEAD"` (detached checkout). Map detached dirty pushes to a synthetic

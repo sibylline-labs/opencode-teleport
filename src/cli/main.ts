@@ -279,6 +279,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         ...(io.nowFn !== undefined ? { nowFn: io.nowFn } : {}),
       },
       clean: args.clean,
+      resume: !args.pause,
       force: args.force,
       ...(maxUntracked !== undefined ? { limits: { maxUntrackedTotalBytes: maxUntracked } } : {}),
     });

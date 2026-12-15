@@ -612,6 +612,43 @@ describe("live two-server opencode serve round-trip E2E", () => {
         providerID: "google",
         variant: "default",
       });
+
+      // 3. Pulling an interrupted session auto-resumes locally on live opencode serve (`POST /api/session/:id/prompt`)
+      const interruptedTransport = {
+        ...makeTransport({ id: "gemini-4-hydrogen", providerID: "opencode", variant: "default" }),
+        pullBundle: async () => ({
+          version: "teleport-bundle@1" as const,
+          repo: { remote_url: null, branch: "main", base_sha: headSha, head_sha: headSha },
+          git_bundle: null,
+          worktree_patch: "",
+          untracked_archive: null,
+          session: {
+            info: {
+              ...exported.info,
+              outcome: "interrupted",
+              model: { id: "gemini-4-hydrogen", providerID: "opencode", variant: "default" },
+            },
+            messages: exported.messages,
+          },
+          lease: {
+            lease_id: "tpt_livemodel00002" as never,
+            from_host: "cloud-host",
+            issued_at: new Date().toISOString(),
+          },
+        }),
+      };
+      const pulledResumed = await teleportPull({
+        sessionId: sid,
+        localDir: local,
+        localServer: { url: srv.url, password: srv.password },
+        remote: { url: srv.url, directory: local, transport: "local" },
+        force: true,
+        transport: interruptedTransport,
+      });
+      expect(pulledResumed.resumed).toBe(true);
+      await srv.client.quiesce(sid, local);
+      const afterResume = await srv.client.exportSession(sid, local);
+      expect(JSON.stringify(afterResume.messages)).toContain("Continue your in-progress task");
     },
     30_000,
   );
