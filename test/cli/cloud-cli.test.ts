@@ -37,7 +37,17 @@ afterEach(async () => {
   }
 });
 
-function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
+function startMockLocalOpenCode(
+  initial: Map<string, SessionExportPayload>,
+  options?: {
+    readonly models?: ReadonlyArray<{
+      readonly id: string;
+      readonly providerID: string;
+      readonly enabled: boolean;
+      readonly variants?: ReadonlyArray<{ readonly id: string }>;
+    }>;
+  },
+) {
   const sessions = new Map(initial);
   const modelUpdates: Array<{ sessionId: string; model: unknown }> = [];
   const server = Bun.serve({
@@ -45,6 +55,9 @@ function startMockLocalOpenCode(initial: Map<string, SessionExportPayload>) {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/api/model" && options?.models !== undefined) {
+        return Response.json({ data: options.models });
+      }
       if (req.method === "POST" && /^\/api\/session\/[^/]+\/interrupt$/.test(url.pathname)) {
         return Response.json({ interrupted: false });
       }
@@ -538,5 +551,126 @@ describe("CLI end-to-end Sibylline Cloud round-trip", () => {
       "msg_live",
       "msg_cloud_reply",
     ]);
+  });
+
+  // admits: integration: proves cloud-originated teleport local/pull with no prior lease queries GET /api/model, remaps opencode/* to local provider preserving or dropping variant, surfaces remap in JSON and CLI output, and warns without failing when no local provider matches
+  test("remaps cloud-originated opencode/* model on pull via /api/model and reports remap or warning in JSON and CLI output", async () => {
+    const root = makeTempDir("tpt-cloud-model-pull-");
+    const { local, cloudSandbox } = await setupGithubRepo(root);
+    const baseSha = (await inspectRepo(local)).headSha;
+    const cap = await captureWorkspace({ cwd: cloudSandbox, baseSha });
+
+    let nextCloudModel: { readonly id: string; readonly providerID: string; readonly variant?: string } = {
+      id: "gemini-4-hydrogen",
+      providerID: "opencode",
+      variant: "xhigh",
+    };
+
+    const localServer = startMockLocalOpenCode(new Map(), {
+      models: [
+        {
+          id: "gemini-4-hydrogen",
+          providerID: "google",
+          enabled: true,
+          variants: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }],
+        },
+        {
+          id: "claude-opus-4-6",
+          providerID: "anthropic",
+          enabled: true,
+          variants: [{ id: "medium" }, { id: "high" }],
+        },
+      ],
+    });
+
+    const mockCloud = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === `/v1/demeter/runs/${RUN_ID}/export`) {
+          const bundle: TeleportBundleV1 = {
+            version: TELEPORT_BUNDLE_VERSION,
+            repo: { ...cap.repo, remote_url: "https://github.com/acme/teleport-demo.git" },
+            git_bundle: cap.git_bundle,
+            worktree_patch: cap.worktree_patch,
+            untracked_archive: cap.untracked_archive,
+            session: {
+              info: { id: SESSION_ID, model: nextCloudModel },
+              messages: [{ id: "m1", role: "assistant", text: "cloud work" }],
+            },
+            lease: {
+              lease_id: `tpt_${RUN_ID}` as TeleportBundleV1["lease"]["lease_id"],
+              from_host: `demeter:${RUN_ID}`,
+              issued_at: new Date().toISOString(),
+            },
+          };
+          return Response.json({ run_id: RUN_ID, status: "succeeded", bundle });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(mockCloud);
+    const cloudUrl = `http://127.0.0.1:${mockCloud.port}`;
+    const env = { TELEPORT_CLOUD_TOKEN: BEARER, TELEPORT_CLOUD_URL: cloudUrl };
+
+    // 1. JSON pull: opencode/gemini-4-hydrogen (xhigh) -> google/gemini-4-hydrogen (xhigh)
+    const jsonOut: string[] = [];
+    const jsonErr: string[] = [];
+    const jsonCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--json"],
+      { stdout: (l) => jsonOut.push(l), stderr: (l) => jsonErr.push(l), env, sleepFn: async () => {} },
+    );
+    expect([jsonCode, jsonErr]).toEqual([0, []]);
+    const parsedJson = JSON.parse(jsonOut.join("\n")) as {
+      modelRemap?: { from: unknown; to: unknown };
+      modelWarning?: string;
+    };
+    expect(parsedJson.modelRemap).toEqual({
+      from: { id: "gemini-4-hydrogen", providerID: "opencode", variant: "xhigh" },
+      to: { id: "gemini-4-hydrogen", providerID: "google", variant: "xhigh" },
+    });
+    expect(parsedJson.modelWarning).toBeUndefined();
+    expect(localServer.modelUpdates).toEqual([
+      { sessionId: SESSION_ID, model: { id: "gemini-4-hydrogen", providerID: "google", variant: "xhigh" } },
+    ]);
+
+    // 2. Terminal pull with unsupported variant: opencode/claude-opus-4-6 (xhigh) -> anthropic/claude-opus-4-6 (default)
+    nextCloudModel = { id: "claude-opus-4-6", providerID: "opencode", variant: "xhigh" };
+    localServer.modelUpdates.length = 0;
+    const textOut: string[] = [];
+    const textCode = await runCli(
+      ["pull", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force"],
+      { stdout: (l) => textOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(textCode).toBe(0);
+    expect(localServer.modelUpdates).toEqual([
+      { sessionId: SESSION_ID, model: { id: "claude-opus-4-6", providerID: "anthropic" } },
+    ]);
+    expect(textOut.join("\n")).toContain(
+      "model:    opencode/claude-opus-4-6 (xhigh) -> anthropic/claude-opus-4-6 (default)",
+    );
+
+    // 3. No-match model: pull still succeeds (exit 0), skips setModel, and emits warning in JSON and terminal output
+    nextCloudModel = { id: "cloud-only-model", providerID: "opencode", variant: "high" };
+    localServer.modelUpdates.length = 0;
+    const warnJsonOut: string[] = [];
+    const warnJsonCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force", "--json"],
+      { stdout: (l) => warnJsonOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(warnJsonCode).toBe(0);
+    expect(localServer.modelUpdates).toEqual([]);
+    const warnParsed = JSON.parse(warnJsonOut.join("\n")) as { modelRemap?: unknown; modelWarning?: string };
+    expect(warnParsed.modelRemap).toBeUndefined();
+    expect(warnParsed.modelWarning).toContain("opencode/cloud-only-model (high)");
+
+    const warnTextOut: string[] = [];
+    const warnTextCode = await runCli(
+      ["local", RUN_ID, "--dir", local, "--server", localServer.url, "--url", cloudUrl, "--force"],
+      { stdout: (l) => warnTextOut.push(l), stderr: () => {}, env, sleepFn: async () => {} },
+    );
+    expect(warnTextCode).toBe(0);
+    expect(warnTextOut.join("\n")).toContain("warning:  Session model opencode/cloud-only-model (high)");
   });
 });

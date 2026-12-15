@@ -88,4 +88,53 @@ describe("opencode V2 client", () => {
       "POST /api/experimental/session/import",
     ]);
   });
+
+  // admits: boundary-io: proves listModels queries GET /api/model with directory, decodes object variants while stripping provider credentials, and returns null on 404 or malformed JSON
+  test("listModels decodes /api/model catalog safely and returns null when endpoint is unavailable", async () => {
+    const seenUrls: string[] = [];
+    const okFetch = (async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      return Response.json({
+        location: { directory: "/repo" },
+        data: [
+          {
+            id: "gemini-4-hydrogen",
+            providerID: "google",
+            enabled: true,
+            settings: { apiKey: "secret-must-be-dropped" },
+            variants: [{ id: "low" }, { id: "xhigh" }],
+          },
+          {
+            id: "gemini-4-hydrogen",
+            providerID: "opencode",
+            enabled: false,
+            variants: null,
+          },
+          { invalid: true },
+        ],
+      });
+    }) as typeof fetch;
+
+    const client = new OpenCodeServerClient({ url: "http://127.0.0.1:4096", fetchImpl: okFetch });
+    const models = await client.listModels("/repo");
+    expect(seenUrls).toEqual(["http://127.0.0.1:4096/api/model?directory=%2Frepo"]);
+    expect(models).toEqual([
+      { id: "gemini-4-hydrogen", providerID: "google", enabled: true, variants: ["low", "xhigh"] },
+      { id: "gemini-4-hydrogen", providerID: "opencode", enabled: false, variants: [] },
+    ]);
+    expect(JSON.stringify(models)).not.toContain("secret-must-be-dropped");
+
+    const notFoundClient = new OpenCodeServerClient({
+      url: "http://127.0.0.1:4096",
+      fetchImpl: (async () => new Response("Not Found", { status: 404 })) as unknown as typeof fetch,
+    });
+    expect(await notFoundClient.listModels("/repo")).toBeNull();
+
+    const malformedClient = new OpenCodeServerClient({
+      url: "http://127.0.0.1:4096",
+      fetchImpl: (async () => Response.json({ unexpected: "shape" })) as unknown as typeof fetch,
+    });
+    expect(await malformedClient.listModels("/repo")).toBeNull();
+  });
 });

@@ -521,6 +521,10 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
             head_sha: "a".repeat(40),
             message_count: 4,
             clean: true,
+            model_remap: {
+              from: { id: "gemini-4-hydrogen", providerID: "opencode", variant: "xhigh" },
+              to: { id: "gemini-4-hydrogen", providerID: "google", variant: "xhigh" },
+            },
           }),
         }),
       },
@@ -584,6 +588,13 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
       "session.sync:ses_01tui00000000000000001",
       "message.sync:ses_01tui00000000000000001",
     ]);
+    expect(
+      toasts.some(
+        (t) =>
+          t.variant === "success" &&
+          t.message.includes("opencode/gemini-4-hydrogen (xhigh) -> google/gemini-4-hydrogen (xhigh)"),
+      ),
+    ).toBe(true);
 
     // External replace-import (`session.deleted` -> `session.created`, e.g. CLI pull or another pane) triggers invalidate+sync
     syncOps.length = 0;

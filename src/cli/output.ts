@@ -1,5 +1,5 @@
 import type { BusState } from "../bus/index";
-import { toSafeErrorSummary } from "../core/index";
+import { formatModelRemap, toSafeErrorSummary } from "../core/index";
 import type {
   TeleportOffloadResult,
   TeleportPullResult,
@@ -59,6 +59,12 @@ export function formatPullResult(result: TeleportPullResult, asJson: boolean): s
     `  lease:    ${result.leaseId} (local lease = local_active)`,
     `  messages: ${result.messageCount}`,
   );
+  if (result.modelRemap !== undefined) {
+    lines.push(`  model:    ${formatModelRemap(result.modelRemap)}`);
+  }
+  if (result.modelWarning !== undefined) {
+    lines.push(`  warning:  ${result.modelWarning}`);
+  }
   lines.push(...busLine(result.bus, "messages: "));
   return lines.join("\n");
 }

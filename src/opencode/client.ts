@@ -3,19 +3,17 @@ import {
   parseSessionId,
   stitchSessionHistory,
   TeleportError,
+  type LocalModelEntry,
   type SessionExportPayload,
   type SessionId,
   type SessionModelRef,
 } from "../core/index";
 import { buildOriginBoundHeaders, normalizeServerUrl, type OpenCodeServerConfig } from "./auth";
 import { exportSessionViaCli } from "./cli-fallback";
+import { parseModelCatalog, parsePluginRpcError, parseServerInfo, type OpenCodeServerInfo } from "./models";
 import { parseActiveSessionIds, parseSessionList, type OpenCodeSessionSummary } from "./sessions";
 
-export interface OpenCodeServerInfo {
-  readonly version: string;
-  readonly hostname?: string;
-  readonly pid?: number;
-}
+export type { OpenCodeServerInfo };
 
 export interface OpenCodeClientOptions extends OpenCodeServerConfig {
   readonly fetchImpl?: typeof fetch;
@@ -81,14 +79,7 @@ export class OpenCodeServerClient {
       });
     }
     const raw: unknown = await res.json();
-    if (!isRecord(raw) || typeof raw["version"] !== "string") {
-      throw new TeleportError("opencode_server_error", "Unexpected /api/info payload.");
-    }
-    return {
-      version: raw["version"],
-      ...(typeof raw["hostname"] === "string" ? { hostname: raw["hostname"] } : {}),
-      ...(typeof raw["pid"] === "number" ? { pid: raw["pid"] } : {}),
-    };
+    return parseServerInfo(raw);
   }
 
   async quiesce(sessionId: SessionId, directory: string): Promise<{ readonly interrupted: boolean }> {
@@ -208,6 +199,20 @@ export class OpenCodeServerClient {
     return parseSessionId(importedId, "imported session id");
   }
 
+  async listModels(directory?: string): Promise<LocalModelEntry[] | null> {
+    let res: Response;
+    try {
+      res = await this.request("GET", "/api/model", {
+        ...(directory !== undefined && directory.length > 0 ? { query: { directory } } : {}),
+      });
+    } catch {
+      return null;
+    }
+    if (!res.ok) return null;
+    const raw: unknown = await res.json().catch(() => null);
+    return parseModelCatalog(raw);
+  }
+
   async setModel(sessionId: SessionId, model: SessionModelRef, directory: string): Promise<void> {
     const res = await this.request("POST", `/api/session/${sessionId}/model`, {
       query: { directory },
@@ -269,25 +274,11 @@ export class OpenCodeServerClient {
     });
     const raw: unknown = await res.json().catch(() => null);
     if (!res.ok) {
-      const dataObj = isRecord(raw) && isRecord(raw["data"]) ? raw["data"] : undefined;
-      const reason =
-        isRecord(raw) && typeof raw["code"] === "string"
-          ? raw["code"]
-          : isRecord(raw) && typeof raw["error"] === "string"
-            ? raw["error"]
-            : isRecord(raw) && typeof raw["name"] === "string"
-              ? raw["name"]
-              : undefined;
-      const msg =
-        isRecord(raw) && typeof raw["message"] === "string"
-          ? raw["message"]
-          : dataObj !== undefined && typeof dataObj["message"] === "string"
-            ? dataObj["message"]
-            : reason ?? `HTTP ${res.status}`;
-      throw new TeleportError("transport_error", `Plugin RPC ${rpcId}.${method} failed: ${msg}`, {
+      const parsed = parsePluginRpcError(raw, res.status);
+      throw new TeleportError("transport_error", `Plugin RPC ${rpcId}.${method} failed: ${parsed.message}`, {
         remoteUrl: this.baseUrl,
         statusCode: res.status,
-        ...(reason !== undefined ? { reason } : {}),
+        ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
       });
     }
     if (!isRecord(raw) || !("output" in raw)) {

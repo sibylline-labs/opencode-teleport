@@ -1,20 +1,27 @@
 import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
-  assertLocalCanPull, extractSessionModel, parseRunId, parseSessionId, parseTeleportBundle,
-  reclaimLocalLease, resolveRestoredModel, TeleportError, type CommitSha, type LeaseId,
-  type LeaseRemoteRef, type RunId, type SessionId, type SessionLeaseRecord, type SessionModelRef,
-  type TeleportBundleV1, type TeleportLimits,
+  assertLocalCanPull, parseRunId, parseSessionId, parseTeleportBundle,
+  reclaimLocalLease, TeleportError, type CommitSha, type LeaseId,
+  type ModelRemapInfo, type RunId, type SessionId,
+  type SessionModelRef, type TeleportBundleV1, type TeleportLimits,
 } from "../core/index";
 import {
   computeWorkspaceFingerprint, inspectRepo, materializeWorkspace, mutateSessionLease,
-  readLeaseStore, readSessionLease,
+  readSessionLease,
 } from "../git/index";
 import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
 import {
-  CloudTransport, createTransport, DEFAULT_CLOUD_API_URL, type CloudTransportOptions,
+  CloudTransport, type CloudTransportOptions,
   type RemoteTarget, type TeleportTransport,
 } from "../transport/index";
 import type { TeleportProgressCallback } from "./progress";
+import { applyLocalModelResolution } from "./pull-model";
+import {
+  buildPullTransport,
+  findLeaseByRunId,
+  resolvePullTarget,
+  resolveUniqueHandedOffLease,
+} from "./pull-target";
 
 export interface TeleportPullOptions {
   readonly sessionId?: string;
@@ -41,77 +48,12 @@ export interface TeleportPullResult {
   readonly messageCount: number;
   readonly porcelainStatus: string;
   readonly clean: boolean;
+  /** Model remapping applied after import when the session's provider or variant needed adjustment locally. */
+  readonly modelRemap?: ModelRemapInfo;
+  /** Warning emitted when the imported session's model could not be mapped to an enabled local provider. */
+  readonly modelWarning?: string;
   /** Where the session's event bus subscriptions ended up; absent when it is on no bus. */
   readonly bus?: BusState;
-}
-
-function resolvePullTarget(explicit: Partial<RemoteTarget> | undefined, leaseRemote: LeaseRemoteRef | null): RemoteTarget {
-  const transport = explicit?.transport ?? leaseRemote?.transport ?? (explicit?.sshHost ? "ssh" : "local");
-  if (transport === "cloud") {
-    const cloudApiUrl = explicit?.cloudApiUrl ?? leaseRemote?.cloudApiUrl ?? explicit?.url ?? DEFAULT_CLOUD_API_URL;
-    const runId = explicit?.runId ?? leaseRemote?.runId;
-    return {
-      url: leaseRemote?.url ?? cloudApiUrl,
-      directory: "",
-      transport: "cloud",
-      cloudApiUrl,
-      ...(runId !== undefined ? { runId } : {}),
-      ...(explicit?.cloudToken !== undefined ? { cloudToken: explicit.cloudToken } : {}),
-    };
-  }
-  const url = explicit?.url ?? leaseRemote?.url;
-  const directory = explicit?.directory ?? leaseRemote?.directory;
-  const sshHost = explicit?.sshHost ?? leaseRemote?.sshHost;
-  if (url === undefined || directory === undefined) {
-    throw new TeleportError(
-      "config_missing",
-      "Cannot determine remote target for pull. Pass --remote and --remote-dir (or push this session first).",
-    );
-  }
-  return {
-    url,
-    directory,
-    transport,
-    ...(explicit?.password !== undefined ? { password: explicit.password } : {}),
-    ...(explicit?.username !== undefined ? { username: explicit.username } : {}),
-    ...(sshHost !== undefined ? { sshHost } : {}),
-  };
-}
-
-function resolveUniqueHandedOffLease(gitDir: string): SessionLeaseRecord {
-  const handedOff = Object.values(readLeaseStore(gitDir).sessions).filter((rec) => rec.state === "handed_off");
-  if (handedOff.length === 1) return handedOff[0]!;
-  if (handedOff.length === 0) {
-    throw new TeleportError(
-      "lease_not_handed_off",
-      "No handed-off session found in .git/teleport-leases.json. Pass --session <ses_id> or a cloud <runId>.",
-    );
-  }
-  const candidates = handedOff.map((rec) => rec.session_id).join(", ");
-  throw new TeleportError(
-    "invalid_arguments",
-    `Multiple handed-off sessions exist (${candidates}). Specify --session <ses_id> or a cloud <runId>.`,
-  );
-}
-
-function findLeaseByRunId(gitDir: string, runId: RunId): SessionLeaseRecord | undefined {
-  return Object.values(readLeaseStore(gitDir).sessions).find((rec) => rec.remote?.runId === runId);
-}
-
-function buildPullTransport(
-  target: RemoteTarget,
-  explicit: TeleportTransport | undefined,
-  cloudOptions: Omit<CloudTransportOptions, "apiUrl" | "runId"> | undefined,
-): TeleportTransport {
-  if (explicit !== undefined) return explicit;
-  if (target.transport === "cloud" && cloudOptions !== undefined) {
-    return new CloudTransport({
-      ...cloudOptions,
-      apiUrl: target.cloudApiUrl ?? target.url,
-      ...(target.runId !== undefined ? { runId: target.runId } : {}),
-    });
-  }
-  return createTransport(target);
 }
 
 async function resumeBus(
@@ -153,10 +95,13 @@ async function applyPulledBundle(params: {
         })
       ).worktreeRoot;
   await params.localClient.importSession(params.bundle.session, targetDir, { replaceExisting: true });
-  const restored = resolveRestoredModel(params.priorModel, extractSessionModel(params.bundle.session.info));
-  if (restored !== null) {
-    await params.localClient.setModel(params.sessionId, restored, targetDir);
-  }
+  const modelOutcome = await applyLocalModelResolution({
+    localClient: params.localClient,
+    sessionId: params.sessionId,
+    sessionInfo: params.bundle.session.info,
+    directory: targetDir,
+    priorModel: params.priorModel,
+  });
   await mutateSessionLease(params.gitDir, params.sessionId, (current) => ({
     next: reclaimLocalLease(current, {
       sessionId: params.sessionId,
@@ -182,6 +127,7 @@ async function applyPulledBundle(params: {
     messageCount: params.bundle.session.messages.length,
     porcelainStatus: finalInfo.porcelainStatus,
     clean: params.clean,
+    ...modelOutcome,
     ...(params.resumeCloudBus ? await resumeBus(params.options, finalInfo.worktreeRoot, params.sessionId) : {}),
   };
 }
