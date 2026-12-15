@@ -203,7 +203,7 @@ export class OpenCodeServerClient {
     let res: Response;
     try {
       res = await this.request("GET", "/api/model", {
-        ...(directory !== undefined && directory.length > 0 ? { query: { directory } } : {}),
+        ...(directory !== undefined && directory.length > 0 ? { query: { "location[directory]": directory } } : {}),
       });
     } catch {
       return null;
