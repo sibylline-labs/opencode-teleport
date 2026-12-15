@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { createErisBus, type BusHandoff, type BusState } from "../bus/index";
 import {
   abortLocalHandoff,
+  AUTO_RESUME_PROMPT,
   beginLocalHandoff,
   CLOUD_SESSION_TRIM_TARGET_BYTES,
   commitLocalHandoff,
@@ -25,9 +26,6 @@ import { captureWorkspace, inspectRepo, mutateSessionLease } from "../git/index"
 import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
 import { createTransport, type RemoteTarget, type TeleportTransport, type TransportKind } from "../transport/index";
 import type { TeleportProgressCallback } from "./progress";
-
-const AUTO_RESUME_PROMPT =
-  "Session teleported seamlessly to this host. Continue your in-progress task from where you left off.";
 
 export interface TeleportPushOptions {
   readonly sessionId: string;

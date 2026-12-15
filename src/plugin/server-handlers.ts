@@ -137,6 +137,7 @@ export async function handlePullRpc(rawInput: unknown, rt: HandlerRuntime): Prom
           }
         : {}),
     clean: input["clean"] === true,
+    resume: input["resume"] !== false,
     force: input["force"] === true,
     ...(rt.options.maxUntrackedBytes !== undefined
       ? { limits: { maxUntrackedTotalBytes: rt.options.maxUntrackedBytes } }
@@ -151,6 +152,7 @@ export async function handlePullRpc(rawInput: unknown, rt: HandlerRuntime): Prom
     head_sha: res.headSha,
     message_count: res.messageCount,
     clean: res.clean,
+    resumed: res.resumed,
     ...(res.modelRemap !== undefined ? { model_remap: res.modelRemap } : {}),
     ...(res.modelWarning !== undefined ? { model_warning: res.modelWarning } : {}),
     ...(res.bus !== undefined ? { bus: res.bus } : {}),

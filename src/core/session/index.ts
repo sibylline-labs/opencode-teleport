@@ -9,7 +9,9 @@ export {
   type ResolveLocalModelOptions,
 } from "./model";
 export {
+  AUTO_RESUME_PROMPT,
   CLOUD_SESSION_TRIM_TARGET_BYTES,
+  isInterruptedSessionExport,
   normalizeCloudBranch,
   redactSessionCredentials,
   sessionPayloadByteLength,

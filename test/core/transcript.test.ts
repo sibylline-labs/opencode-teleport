@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isInterruptedSessionExport,
   normalizeCloudBranch,
   parseCommitSha,
   parseSessionId,
@@ -151,5 +152,46 @@ describe("transcript compaction trimming, lossless pull stitching, and cloud red
     expect(normalizeCloudBranch("HEAD", SHA)).toBe("teleport/detached-abcdef12");
     expect(normalizeCloudBranch("main", SHA)).toBe("main");
     expect(normalizeCloudBranch("feat/work", SHA)).toBe("feat/work");
+  });
+
+  // admits: algorithmic: pins interrupted-turn detection across outcome="interrupted", trailing aborted assistant messages, and completed/idle sessions
+  test("isInterruptedSessionExport detects interrupted outcome and trailing aborted turns without false positives", () => {
+    expect(
+      isInterruptedSessionExport({
+        info: { id: SID, outcome: "interrupted" },
+        messages: [{ id: "m1", type: "user", text: "work" }],
+      }),
+    ).toBe(true);
+
+    expect(
+      isInterruptedSessionExport({
+        info: { id: SID },
+        messages: [
+          { id: "m1", type: "user", text: "work" },
+          { id: "m2", type: "assistant", finish: "error", error: { type: "aborted", message: "Step interrupted" } },
+          { id: "m3", type: "idle" },
+          { id: "m4", type: "model-switched" },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      isInterruptedSessionExport({
+        info: { id: SID, outcome: "succeeded" },
+        messages: [{ id: "m1", type: "assistant", finish: "stop" }],
+      }),
+    ).toBe(false);
+
+    expect(
+      isInterruptedSessionExport({
+        info: { id: SID, outcome: "failed" },
+        messages: [
+          { id: "m1", type: "assistant", finish: "error", error: { type: "rate_limit" } },
+          { id: "m2", type: "idle" },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(isInterruptedSessionExport({ info: { id: SID }, messages: [] })).toBe(false);
   });
 });

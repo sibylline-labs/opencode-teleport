@@ -279,12 +279,14 @@ export async function executeSlashTeleport(input: {
             }
           : {}),
       clean: parsed.clean,
+      resume: !parsed.pause,
       force: parsed.force,
       ...(input.options.maxUntrackedBytes !== undefined
         ? { limits: { maxUntrackedTotalBytes: input.options.maxUntrackedBytes } }
         : {}),
     });
-    return `Pulled ${res.sessionId} back locally: branch=${res.branch} head=${res.headSha.slice(0, 8)} messages=${res.messageCount}.`;
+    const resumeSuffix = res.resumed ? " (resumed)" : "";
+    return `Pulled ${res.sessionId} back locally: branch=${res.branch} head=${res.headSha.slice(0, 8)} messages=${res.messageCount}${resumeSuffix}.`;
   } catch (err) {
     const safe = toSafeErrorSummary(err);
     return `Teleport failed [${safe.code}]: ${safe.message}`;

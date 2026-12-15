@@ -46,7 +46,7 @@ FLAGS
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push/pull on clean origin branch (skip dirty files)
   --bg, --detach, --no-attach         Skip auto-attach after push/cloud
-  --pause, --no-resume                Keep remote session idle instead of auto-resuming active turns
+  --pause, --no-resume                Keep destination session idle instead of auto-resuming active/interrupted turns
   --all, --all-active                 Offload all active local sessions
   --attach                            Launch opencode --server <remote> --session <id> after push
   --no-browser                        Print login URL without opening a browser window
@@ -128,6 +128,7 @@ FLAGS
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
   --clean, --session-only             Import transcript only without modifying local working tree
+  --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
   --force                             Override single-writer lease or divergence guard
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for local`,
@@ -175,6 +176,7 @@ FLAGS
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
   --transport <cloud|local|rpc|ssh>   Explicit transport adapter
   --clean, --session-only             Import transcript only without touching local git worktree
+  --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
   --force                             Override single-writer lease or divergence guard
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for pull`,
