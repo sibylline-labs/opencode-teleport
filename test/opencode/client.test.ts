@@ -89,7 +89,7 @@ describe("opencode V2 client", () => {
     ]);
   });
 
-  // admits: boundary-io: proves listModels queries GET /api/model with directory, decodes object variants while stripping provider credentials, and returns null on 404 or malformed JSON
+  // admits: boundary-io: proves listModels queries GET /api/model with location[directory], decodes object variants while stripping provider credentials, and returns null on 404 or malformed JSON
   test("listModels decodes /api/model catalog safely and returns null when endpoint is unavailable", async () => {
     const seenUrls: string[] = [];
     const okFetch = (async (input: string | URL | Request): Promise<Response> => {
@@ -118,7 +118,7 @@ describe("opencode V2 client", () => {
 
     const client = new OpenCodeServerClient({ url: "http://127.0.0.1:4096", fetchImpl: okFetch });
     const models = await client.listModels("/repo");
-    expect(seenUrls).toEqual(["http://127.0.0.1:4096/api/model?directory=%2Frepo"]);
+    expect(seenUrls).toEqual(["http://127.0.0.1:4096/api/model?location%5Bdirectory%5D=%2Frepo"]);
     expect(models).toEqual([
       { id: "gemini-4-hydrogen", providerID: "google", enabled: true, variants: ["low", "xhigh"] },
       { id: "gemini-4-hydrogen", providerID: "opencode", enabled: false, variants: [] },

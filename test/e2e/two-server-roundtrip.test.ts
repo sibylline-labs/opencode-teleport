@@ -525,11 +525,11 @@ describe("live two-server opencode serve round-trip E2E", () => {
     async () => {
       const root = mkdtempSync(`${TMP_BASE}/tpt-e2e-model-`);
       tempDirs.push(root);
-      const { local } = await createLinkedPair(root);
+      const { local, remote } = await createLinkedPair(root);
       const srv = await startOpencodeServer({
         root,
         name: "model-local",
-        repo: local,
+        repo: remote,
         password: "pw-model",
         extraEnv: {
           GOOGLE_GENERATIVE_AI_API_KEY: "dummy-e2e-probe-key",
@@ -539,22 +539,11 @@ describe("live two-server opencode serve round-trip E2E", () => {
         },
       });
 
-      // Wait for live /api/model catalog to finish initializing google provider entries
-      let hasGoogleHydro = false;
-      for (let i = 0; i < 30; i++) {
-        const models = await srv.client.listModels(local);
-        if (models?.some((m) => m.providerID === "google" && m.id === "gemini-4-hydrogen" && m.enabled)) {
-          hasGoogleHydro = true;
-          break;
-        }
-        await Bun.sleep(200);
-      }
-      expect(hasGoogleHydro).toBe(true);
-
-      // Capture a valid OpenCode V2 session export shape from the live server, then remove it locally
+      // Capture a valid OpenCode V2 session export shape from `remote` so `local` stays completely cold
+      // (never queried before teleportPull), proving applyLocalModelResolution retries cold /api/model catalogs.
       const sid = await createSessionWithTurns(srv, "Cloud Model Remap Session", ["echo from-cloud"]);
-      const exported = await srv.client.exportSession(sid, local);
-      await srv.client.deleteSession(sid, local);
+      const exported = await srv.client.exportSession(sid, remote);
+      await srv.client.deleteSession(sid, remote);
       const headSha = (await inspectRepo(local)).headSha;
 
       const makeTransport = (model: Record<string, unknown>) => ({
