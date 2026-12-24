@@ -67,6 +67,6 @@ export function formatFleetPull(result: FleetPullResult, asJson: boolean): strin
   }
   for (const id of result.alreadyLocal) lines.push(`  = ${id} was already here`);
   lines.push(...failureLines(result.failed));
-  if (result.failed.length > 0) lines.push("  The failed sessions are still in the cloud. Run 'teleport fleet pull' again to retry them.");
+  if (result.failed.length > 0) lines.push("  The failed sessions were not brought back. Run 'teleport fleet pull' again to retry them.");
   return lines.join("\n");
 }

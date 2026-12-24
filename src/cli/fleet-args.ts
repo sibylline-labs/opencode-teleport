@@ -39,10 +39,10 @@ const FLAGS: Readonly<Record<string, readonly [name: string, takesValue: boolean
   "--no-resume": ["pause", false, ["push", "pull"]],
   "--server": ["server", true, ["push", "pull"]],
   "--password": ["password", true, ["push", "pull"]],
-  "--dir": ["dir", true, ACTIONS],
-  "-d": ["dir", true, ACTIONS],
-  "--url": ["url", true, ACTIONS],
-  "--cloud-url": ["url", true, ACTIONS],
+  "--dir": ["dir", true, ["push", "pull"]],
+  "-d": ["dir", true, ["push", "pull"]],
+  "--url": ["url", true, ["push", "pull"]],
+  "--cloud-url": ["url", true, ["push", "pull"]],
   "--json": ["json", false, ACTIONS],
 };
 
