@@ -129,6 +129,9 @@ teleport cloud --clean --session "$SESSION_ID"
 # Or batch-offload other running local sessions to Cloud in background:
 teleport offload --clean
 
+# Or lift a lead session together with the sessions it launched (see below):
+teleport fleet push
+
 # 3. Re-attach anytime (mints a fresh short-lived attach token) or pull back locally
 teleport attach <run_id> --session "$SESSION_ID"
 teleport local
@@ -140,6 +143,25 @@ teleport logout
 ```
 
 A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus keeps its subscriptions and messages across the round trip: the cloud session gets what you had not acked, and your laptop gets what the cloud session had not acked. Wait for `teleport cloud` to return before you close the lid. See [Event Bus Handoff](docs/ARCHITECTURE.md#event-bus-handoff).
+
+### Lift a Whole Fleet
+
+One session often launches others: a lead with a worker in each git worktree. If they use the eris event bus, `teleport fleet` moves them together. It needs no list, because the bus knows who launched whom.
+
+```bash
+teleport fleet push --dry-run   # which sessions would move, how many cloud runs, and the most they can spend
+teleport fleet push             # scan every member, then lift them all in parallel
+teleport fleet status           # where each session is, and what its run has spent
+teleport fleet pull             # bring every session back to its own worktree
+```
+
+- **All or nothing until launch.** If any member fails its scan, nothing moves and nobody is interrupted.
+- **Mixed fleets work.** Sessions keep their ids, so a lead in the cloud still talks to a worker on your laptop. Leave one behind with `--exclude <ses_id>`. Sessions on other runtimes always stay.
+- **Each member needs its own checkout.** If a session works in a worktree other than the directory it started in, say so with `--worktree <ses_id>=<path>`.
+- **Run it from outside the fleet.** Lifting a session interrupts its turn, and with it any command that turn is running.
+- **On another machine**, copy the manifest that `push` prints, then run `teleport fleet pull --manifest <file>` inside a clone.
+
+See [Fleet Lift](docs/ARCHITECTURE.md#fleet-lift).
 
 ## Transport Modes
 

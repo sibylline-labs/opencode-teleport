@@ -7,6 +7,8 @@ export const DEFAULT_MAX_UNTRACKED_TOTAL_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 5 * 1024 * 1024;
 export const DEFAULT_MAX_PATCH_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_CLOUD_BODY_MAX_BYTES = 16 * 1024 * 1024;
+/** What the cloud lets one teleported run spend, in USD. */
+export const CLOUD_RUN_BUDGET_USD = 5;
 
 export interface TeleportLimits {
   readonly maxGitBundleBytes: number;

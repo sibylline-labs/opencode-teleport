@@ -28,6 +28,7 @@ COMMANDS
   pull [runId]    Pull session + git workspace back (by cloud run ID or --session)
   attach [runId]  Attach local OpenCode V2 client to a cloud run or remote session
   offload         Batch-offload active local sessions to Sibylline Cloud in background
+  fleet           Lift a lead session and the sessions it launched to Cloud together, and back
   status          Show local git state and .git/teleport-leases.json status
 
 FLAGS
@@ -214,6 +215,38 @@ FLAGS
   --force                      Override existing single-writer leases
   --json                       Emit machine-readable JSON output
   --help, -h                   Show help for offload`,
+
+  fleet: `teleport fleet — Lift a lead session and the sessions it launched to Cloud together, and back
+
+USAGE
+  teleport fleet push [--session <ses_id>] [flags]
+  teleport fleet status [--fleet <flt_id>] [flags]
+  teleport fleet pull [--fleet <flt_id> | --manifest <file>] [flags]
+
+  The fleet is read from the eris event bus: every session the lead launched, and any they launched.
+  'push' scans every member first. If one fails, nothing moves. Run it from outside the fleet's sessions.
+
+PUSH FLAGS
+  --session, -s <ses_id>       Lead session (defaults to the only one that launched others)
+  --exclude <ses_id>           Leave this session on this machine (repeatable)
+  --worktree <ses_id>=<path>   Where a session works, if not where it started (repeatable)
+  --dry-run                    Scan, then show the runs and the budget cap without launching
+  --max-untracked-bytes <n>    Override max untracked archive byte cap (default: 10 MiB)
+
+PULL FLAGS
+  --fleet <flt_id>             Fleet to pull or show (defaults to the only one in the cloud)
+  --manifest <file>            Fleet manifest copied from the machine that lifted it
+  --force                      Override single-writer lease or divergence guard
+
+SHARED FLAGS
+  --clean, --session-only      Move transcripts only; leave local files alone
+  --pause, --no-resume         Keep sessions idle instead of resuming interrupted turns
+  --dir, -d <path>             Directory whose bus and config apply; on pull, the clone to add worktrees to
+  --server <url>               Local opencode serve URL (auto-discovers service.json)
+  --password <pw>              Local server password (auto-discovers service.json)
+  --url, --cloud-url <url>     Sibylline Cloud API URL (default: https://api.sibylline.group)
+  --json                       Emit machine-readable JSON output
+  --help, -h                   Show help for fleet`,
 
   status: `teleport status — Show local git state and .git/teleport-leases.json status
 

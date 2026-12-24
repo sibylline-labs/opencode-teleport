@@ -1,3 +1,9 @@
+export type { FleetFailure } from "./fleet-failure";
+export { planFleet, type FleetPlan, type FleetPlanOptions, type PlannedMember, type StayingSession } from "./fleet-plan";
+export { teleportFleetPull, type FleetPulled, type FleetPullOptions, type FleetPullResult } from "./fleet-pull";
+export { teleportFleetPush, type FleetPushOptions, type FleetPushResult } from "./fleet-push";
+export { resolveFleet, teleportFleetStatus, type FleetMemberStatus, type FleetStatus } from "./fleet-status";
+export { readFleetManifest } from "./fleet-store";
 export {
   listOffloadableSessions,
   resolveAttachInfo,

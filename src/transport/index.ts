@@ -47,7 +47,12 @@ export {
   type CloudCredentialRecord,
   type CloudCredentialSummary,
 } from "./cloud-credentials";
-export { assertCloudGithubRemote, type CloudAttachReply } from "./cloud-protocol";
+export {
+  assertCloudGithubRemote,
+  githubRepoOf,
+  type CloudAttachReply,
+  type CloudRunSummary,
+} from "./cloud-protocol";
 export { CloudTransport, type CloudTransportOptions } from "./cloud-transport";
 export type {
   PullBundleOptions,

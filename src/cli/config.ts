@@ -52,7 +52,7 @@ function readRepoConfig(localDir: string): FileConfig {
 }
 
 export function resolveCloudApiUrl(
-  args: ParsedCliArgs,
+  args: Pick<ParsedCliArgs, "cloudUrl">,
   localDir: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
@@ -66,7 +66,7 @@ function nonEmpty(value: string | undefined): string | undefined {
 }
 
 export function resolveLocalServerConfig(
-  args: ParsedCliArgs,
+  args: Pick<ParsedCliArgs, "serverUrl" | "password">,
   localDir: string,
   env: Record<string, string | undefined> = process.env,
 ): OpenCodeServerConfig {
@@ -152,6 +152,6 @@ export function resolveRemoteTarget(
   };
 }
 
-export function resolveMaxUntrackedBytes(args: ParsedCliArgs, localDir: string): number | undefined {
+export function resolveMaxUntrackedBytes(args: Pick<ParsedCliArgs, "maxUntrackedBytes">, localDir: string): number | undefined {
   return args.maxUntrackedBytes ?? readRepoConfig(localDir).maxUntrackedBytes;
 }
