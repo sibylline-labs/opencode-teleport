@@ -231,22 +231,22 @@ PUSH FLAGS
   --exclude <ses_id>           Leave this session on this machine (repeatable)
   --worktree <ses_id>=<path>   Where a session works, if not where it started (repeatable)
   --dry-run                    Scan, then show the runs and the budget cap without launching
-  --max-untracked-bytes <n>    Override max untracked archive byte cap (default: 10 MiB)
 
 PULL FLAGS
   --fleet <flt_id>             Fleet to pull or show (defaults to the only one in the cloud)
   --manifest <file>            Fleet manifest copied from the machine that lifted it
   --force                      Override single-writer lease or divergence guard
 
-SHARED FLAGS
+PUSH AND PULL FLAGS
   --clean, --session-only      Move transcripts only; leave local files alone
   --pause, --no-resume         Keep sessions idle instead of resuming interrupted turns
   --dir, -d <path>             Directory whose bus and config apply; on pull, the clone to add worktrees to
   --server <url>               Local opencode serve URL (auto-discovers service.json)
   --password <pw>              Local server password (auto-discovers service.json)
   --url, --cloud-url <url>     Sibylline Cloud API URL (default: https://api.sibylline.group)
-  --json                       Emit machine-readable JSON output
-  --help, -h                   Show help for fleet`,
+  --max-untracked-bytes <n>    Override max untracked archive byte cap (default: 10 MiB)
+
+  'status' takes --fleet. Every command takes --json and --help.`,
 
   status: `teleport status — Show local git state and .git/teleport-leases.json status
 

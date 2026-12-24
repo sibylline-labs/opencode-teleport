@@ -73,11 +73,14 @@ export async function teleportFleetPull(options: FleetPullOptions): Promise<Flee
   // One at a time: two `git worktree add` in one repository can collide.
   for (const member of manifest.members) {
     const location = await locateMember(member);
-    if (location.state !== "cloud") {
+    if (location.state === "local") {
       alreadyLocal.push(member.session_id);
       continue;
     }
     try {
+      if (location.state === "moving") {
+        throw new TeleportError("lease_in_flight", "Its lift has not finished. Pull again once it has, or push again if it was interrupted.");
+      }
       returning.push({ member, location, landing: await landingFor(member, location, options) });
     } catch (error) {
       errors.push({ sessionId: member.session_id, error });
