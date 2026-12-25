@@ -15,8 +15,9 @@ import {
   type TeleportBundleV1,
   type TeleportLimits,
 } from "../core/index";
+import { fingerprintWorkspace } from "./capture";
 import { execGit } from "./exec";
-import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths } from "./inspect";
+import { inspectRepo, listUntrackedPaths } from "./inspect";
 
 export interface MaterializeWorkspaceOptions {
   readonly cwd: string;
@@ -219,7 +220,7 @@ export async function materializeWorkspace(options: MaterializeWorkspaceOptions)
     }
 
     writeEntries(info.worktreeRoot, untrackedEntries);
-    const fingerprint = await computeWorkspaceFingerprint(info.worktreeRoot);
+    const fingerprint = await fingerprintWorkspace(info.worktreeRoot);
 
     return {
       gitDir: info.gitDir,

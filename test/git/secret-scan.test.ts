@@ -53,9 +53,26 @@ async function createPushedRepo(): Promise<Repo> {
   return { dir, git, write, commit };
 }
 
-async function captureError(cwd: string, baseSha?: CommitSha): Promise<TeleportError> {
+/** Merges two pushed branches that each edited a different line of the same `.npmrc`. */
+async function mergePushedNpmrcEdits({ git, write, commit }: Repo, ...mergeArgs: string[]): Promise<void> {
+  const lines = (first: string, last: string): string => `first=${first}\n1\n2\n3\n4\nmiddle\n5\n6\n7\n8\nlast=${last}\n`;
+  write(".npmrc", lines("base", "base"));
+  await commit("base");
+  await git("push");
+  await git("checkout", "-b", "side");
+  write(".npmrc", lines("side", "base"));
+  await commit("side");
+  await git("push", "-u", "origin", "side");
+  await git("checkout", "main");
+  write(".npmrc", lines("base", "main"));
+  await commit("main");
+  await git("push");
+  await git("merge", "--no-edit", "--no-ff", ...mergeArgs, "side");
+}
+
+async function captureError(cwd: string, baseSha?: CommitSha, clean = false): Promise<TeleportError> {
   try {
-    await captureWorkspace({ cwd, ...(baseSha !== undefined ? { baseSha } : {}) });
+    await captureWorkspace({ cwd, clean, ...(baseSha !== undefined ? { baseSha } : {}) });
   } catch (err) {
     if (isTeleportError(err)) return err;
     throw err;
@@ -213,6 +230,34 @@ const REFUSED: readonly RefusedCase[] = [
       await commit("add");
     },
   },
+  {
+    name: "a key in the branch name",
+    path: "branch name",
+    ruleId: "aws-access-key",
+    arrange: async ({ git }) => {
+      await git("checkout", "-b", `x/${FAKE_KEY}`);
+    },
+  },
+  {
+    name: "a line a merge adds to a credential file both sides edited",
+    path: ".npmrc",
+    ruleId: "credential-config-file",
+    arrange: async (repo) => {
+      await mergePushedNpmrcEdits(repo, "--no-commit");
+      repo.write(".npmrc", "first=side\nmiddle=merge\nlast=main\n");
+      await repo.commit("merge side");
+    },
+  },
+  {
+    name: "an empty secret file a merge commit adds",
+    path: ".env",
+    ruleId: "dotenv-file",
+    arrange: async (repo) => {
+      await mergePushedNpmrcEdits(repo, "--no-commit");
+      repo.write(".env", "");
+      await repo.commit("merge side");
+    },
+  },
 ];
 
 describe("secret scan covers everything a capture sends", () => {
@@ -361,6 +406,60 @@ describe("secret scan covers everything a capture sends", () => {
   });
 });
 
+describe("local git state that differs from what is sent", () => {
+  // admits: boundary-io: clean mode sends the branch name and nothing else from the workspace, on a path of its own through the capture
+  test("refuses a key in the branch name in clean mode", async () => {
+    const { dir, git } = await createPushedRepo();
+    await git("checkout", "-b", `x/${FAKE_KEY}`);
+
+    const err = await captureError(dir, undefined, true);
+    expect(err.code).toBe("secret_detected");
+    expect(JSON.stringify(err)).not.toContain(FAKE_KEY);
+  });
+
+  // admits: boundary-io: a merge git makes cleanly from pushed edits holds no line of its own, and rewriting pushed commits is not an option
+  test("captures a clean merge of pushed edits to a credential file", async () => {
+    const repo = await createPushedRepo();
+    await mergePushedNpmrcEdits(repo);
+
+    expect((await captureWorkspace({ cwd: repo.dir })).git_bundle).not.toBeNull();
+  });
+
+  // admits: boundary-io: only a real ref update between two git calls shows whether the patches use the commit that was scanned; a filter that moves HEAD reproduces it
+  test("refuses when HEAD moves during a capture that packs no bundle", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    const pushed = (await git("rev-parse", "HEAD")).trim();
+    write("app.ts", `original\nkey = ${FAKE_KEY}\n`);
+    await commit("unscanned");
+    const moved = (await git("rev-parse", "HEAD")).trim();
+    await git("reset", "--hard", pushed);
+    await git("config", "filter.moving.clean", `cat; git update-ref HEAD ${moved}`);
+    write(".git/info/attributes", "app.ts filter=moving\n");
+    // Same size as before, so the first `git status` has to run the filter
+    write("app.ts", "ORIGINAL\n");
+
+    const err = await captureError(dir);
+    expect(err.code).toBe("git_error");
+    expect(err.message).toContain("HEAD moved");
+  });
+
+  // admits: boundary-io: git shows a replaced commit in place of the real one, so a patch against it carries lines no scanned commit has
+  test("sends nothing from a local replacement of HEAD", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    const pushed = (await git("rev-parse", "HEAD")).trim();
+    write("app.ts", `original\nkey = ${FAKE_KEY}\n`);
+    await commit("replacement");
+    const replacement = (await git("rev-parse", "HEAD")).trim();
+    await git("reset", "--hard", pushed);
+    await git("replace", pushed, replacement);
+    write("app.ts", "original\nedited\n");
+
+    const captured = await captureWorkspace({ cwd: dir });
+    expect(captured.worktree_patch).toContain("+edited");
+    expect(JSON.stringify(captured)).not.toContain(FAKE_KEY);
+  });
+});
+
 describe("the origin URL a capture sends", () => {
   // admits: boundary-io: only git knows the effective URL, and each credential shape here once left the machine
   test("drops credentials and leaves SSH addresses alone", async () => {
@@ -373,10 +472,34 @@ describe("the origin URL a capture sends", () => {
       ["ssh://git@example.com:22/o/r.git", "ssh://git@example.com:22/o/r.git"],
       ["git@example.com:o/r.git", "git@example.com:o/r.git"],
       ["https://example.com/@scope/r.git", "https://example.com/@scope/r.git"],
+      [`https://example.com/o/r.git?private_token=${FAKE_TOKEN}`, "https://example.com/o/r.git"],
+      [`https://example.com/o/r.git#${FAKE_TOKEN}`, "https://example.com/o/r.git"],
     ] as const;
     for (const [configured, sent] of cases) {
       await git("remote", "set-url", "origin", configured);
       expect((await captureWorkspace({ cwd: dir, clean: true })).repo.remote_url).toBe(sent);
+    }
+  });
+
+  // admits: boundary-io: a host can take a token as a path segment, where no part of the URL marks it as one; only git knows the effective URL
+  test("refuses a token in the path and keeps ordinary repository paths", async () => {
+    const { dir, git } = await createPushedRepo();
+    const tokens = [["glpat-", "x7Kq2mVn9RtB4wLs8ZpD"].join(""), ["x7Kq2mVn9RtB", "4wLs8ZpDc3Hy"].join("")];
+    for (const token of tokens) {
+      await git("remote", "set-url", "origin", `https://example.com/${token}/r.git`);
+      const err = await captureError(dir, undefined, true);
+      expect(err.code).toBe("secret_detected");
+      expect(err.details?.rejected?.secrets).toContainEqual(expect.objectContaining({ path: "origin URL" }));
+      expect(JSON.stringify(err)).not.toContain(token);
+    }
+    const ordinary = [
+      `https://example.com/${"0123456789abcdef".repeat(2)}.git`,
+      "https://example.com/Org/MyCompany2024-iOS-CustomerPortalV2-SDK.git",
+      "https://example.com/org/_git/OAuth2AccessTokenServiceForAndroid",
+    ];
+    for (const url of ordinary) {
+      await git("remote", "set-url", "origin", url);
+      expect((await captureWorkspace({ cwd: dir, clean: true })).repo.remote_url).toBe(url);
     }
   });
 

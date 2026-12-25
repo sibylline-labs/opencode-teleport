@@ -22,8 +22,8 @@ src/
       index.ts
     security/
       patterns.ts             # Filename & content secret detection rules
-      entropy.ts              # Shannon entropy helper
-      remote-url.ts           # Drops credentials from a git remote URL
+      entropy.ts              # High-entropy assignments, and the names in code that are not one
+      remote-url.ts           # Drops credentials from a git remote URL and spots a token in its path
       scanner.ts              # Fail-closed secret scanner (never echoes secret values)
       index.ts
     archive/

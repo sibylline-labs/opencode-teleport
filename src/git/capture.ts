@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  assertNoSecrets, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
+  assertNoSecrets, hasTokenInUrlPath, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
   scanFilenameForSecrets, scanTextForSecrets, TeleportError,
   type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
@@ -41,6 +41,7 @@ function decodeStrictUtf8(bytes: Uint8Array): string | null {
 
 async function recaptureNonUtf8Patches(
   worktreeRoot: string,
+  headSha: CommitSha,
   needs: { readonly worktree: boolean; readonly staged: boolean; readonly unstaged: boolean },
 ): Promise<{ readonly worktree?: string; readonly staged?: string; readonly unstaged?: string }> {
   const attrsPath = await attributesPath(worktreeRoot);
@@ -59,8 +60,8 @@ async function recaptureNonUtf8Patches(
     writeFileSync(attrsPath, merged);
 
     const [worktreeRes, stagedRes, unstagedRes] = await Promise.all([
-      needs.worktree ? execGit([...DIFF_BASE_ARGS, "HEAD"], { cwd: worktreeRoot }) : Promise.resolve(null),
-      needs.staged ? execGit([...DIFF_BASE_ARGS, "--cached", "HEAD"], { cwd: worktreeRoot }) : Promise.resolve(null),
+      needs.worktree ? execGit([...DIFF_BASE_ARGS, headSha], { cwd: worktreeRoot }) : Promise.resolve(null),
+      needs.staged ? execGit([...DIFF_BASE_ARGS, "--cached", headSha], { cwd: worktreeRoot }) : Promise.resolve(null),
       needs.unstaged ? execGit([...DIFF_BASE_ARGS], { cwd: worktreeRoot }) : Promise.resolve(null),
     ]);
 
@@ -100,6 +101,10 @@ function assertPatchSize(patch: string, field: string, maxPatchBytes: number): v
   }
 }
 
+function headMoved(worktreeRoot: string): TeleportError {
+  return new TeleportError("git_error", "HEAD moved while it was being captured; retry.", { path: worktreeRoot });
+}
+
 async function createGitBundleBase64(
   worktreeRoot: string,
   gitDir: string,
@@ -117,9 +122,7 @@ async function createGitBundleBase64(
     await execGit(["bundle", "create", bundlePath, `${baseSha}..HEAD`], { cwd: worktreeRoot });
     // Only the commits up to headSha were scanned
     const heads = (await execGit(["bundle", "list-heads", bundlePath], { cwd: worktreeRoot })).stdout.trim();
-    if (heads !== `${headSha} HEAD`) {
-      throw new TeleportError("git_error", "HEAD moved while it was being captured; retry.", { path: worktreeRoot });
-    }
+    if (heads !== `${headSha} HEAD`) throw headMoved(worktreeRoot);
     const bytes = readFileSync(bundlePath);
     if (bytes.byteLength > maxGitBundleBytes) {
       throw new TeleportError(
@@ -139,10 +142,22 @@ export function captureWorkspace(options: CaptureWorkspaceOptions): Promise<Capt
   return withCaptureLock(options.cwd, () => captureLocked(options));
 }
 
+/** The fingerprint a capture records, taken with no capture changing how git shows diffs. */
+export function fingerprintWorkspace(cwd: string): Promise<string> {
+  return withCaptureLock(cwd, () => computeWorkspaceFingerprint(cwd));
+}
+
 async function captureLocked(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
   const limits = resolveTeleportLimits(options.limits);
   const info = await inspectRepo(options.cwd, options.baseSha);
-  assertNoSecrets(scanTextForSecrets("origin URL", info.remoteUrl ?? ""));
+  const remoteUrl = info.remoteUrl ?? "";
+  assertNoSecrets([
+    ...scanTextForSecrets("branch name", info.branch),
+    ...scanTextForSecrets("origin URL", remoteUrl),
+    ...(hasTokenInUrlPath(remoteUrl)
+      ? [{ path: "origin URL", ruleId: "high-entropy-secret", reason: "Token-like text detected in the URL path" }]
+      : []),
+  ]);
 
   if (options.clean) {
     const originDefault = await resolveDefaultOriginBranch(info.worktreeRoot);
@@ -169,9 +184,10 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
     };
   }
 
+  // Against the commit that is scanned and sent, not whatever HEAD names by now
   const [worktreePatchRes, stagedPatchRes, unstagedPatchRes] = await Promise.all([
-    execGit([...DIFF_BASE_ARGS, "HEAD"], { cwd: info.worktreeRoot }),
-    execGit([...DIFF_BASE_ARGS, "--cached", "HEAD"], { cwd: info.worktreeRoot }),
+    execGit([...DIFF_BASE_ARGS, info.headSha], { cwd: info.worktreeRoot }),
+    execGit([...DIFF_BASE_ARGS, "--cached", info.headSha], { cwd: info.worktreeRoot }),
     execGit([...DIFF_BASE_ARGS], { cwd: info.worktreeRoot }),
   ]);
 
@@ -180,7 +196,7 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
   let unstaged_patch = decodeStrictUtf8(unstagedPatchRes.stdoutBytes);
 
   if (worktree_patch === null || staged_patch === null || unstaged_patch === null) {
-    const recaptured = await recaptureNonUtf8Patches(info.worktreeRoot, {
+    const recaptured = await recaptureNonUtf8Patches(info.worktreeRoot, info.headSha, {
       worktree: worktree_patch === null,
       staged: staged_patch === null,
       unstaged: unstaged_patch === null,
@@ -195,8 +211,8 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
   assertPatchSize(unstaged_patch, "unstaged_patch", limits.maxPatchBytes);
 
   const secretFindings: RejectedSecretItem[] = [
-    ...(await scanSentPatch(info.worktreeRoot, ["HEAD"], worktree_patch)),
-    ...(await scanSentPatch(info.worktreeRoot, ["--cached", "HEAD"], staged_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, [info.headSha], worktree_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, ["--cached", info.headSha], staged_patch)),
     ...(await scanSentPatch(info.worktreeRoot, [], unstaged_patch)),
     ...(await scanUnpushedCommits(info.worktreeRoot, info.headSha)),
   ];
@@ -233,6 +249,8 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
     limits.maxGitBundleBytes,
   );
   const fingerprint = await computeWorkspaceFingerprint(info.worktreeRoot);
+  const head = (await execGit(["rev-parse", "HEAD"], { cwd: info.worktreeRoot })).stdout.trim();
+  if (head !== info.headSha) throw headMoved(info.worktreeRoot);
 
   return {
     gitDir: info.gitDir,

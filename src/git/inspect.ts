@@ -121,6 +121,7 @@ export async function inspectRepo(cwd: string, explicitBaseSha?: CommitSha): Pro
   };
 }
 
+/** Only for a holder of the capture lock; everyone else calls `fingerprintWorkspace`. */
 export async function computeWorkspaceFingerprint(cwd: string): Promise<string> {
   const head = (await execGit(["rev-parse", "HEAD"], { cwd })).stdout.trim();
   const status = (await execGit(["status", "--porcelain=v1", "-uall"], { cwd })).stdout;
