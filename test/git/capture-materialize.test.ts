@@ -9,7 +9,7 @@ import {
   TELEPORT_BUNDLE_VERSION,
   type TeleportBundleV1,
 } from "../../src/core/index";
-import { captureWorkspace, execGit, inspectRepo, materializeWorkspace } from "../../src/git/index";
+import { captureWorkspace, execGit, fingerprintWorkspace, inspectRepo, materializeWorkspace } from "../../src/git/index";
 
 const tempDirs: string[] = [];
 
@@ -71,6 +71,22 @@ describe("git workspace capture and transactional materialization", () => {
     rmSync(lock);
     await expect(capture).rejects.toMatchObject({ code: "secret_detected" });
     expect(existsSync(lock)).toBe(false);
+  });
+
+  // admits: boundary-io: the same shared file changes what a fingerprint reads, so a pull beside another worktree's capture would report edits nobody made
+  test("waits for a capture in another worktree before taking a fingerprint", async () => {
+    const { local } = await createLinkedRepos();
+    writeFileSync(join(local, "app.ts"), "edited\n");
+    const before = await fingerprintWorkspace(local);
+    const info = join(local, ".git", "info");
+    writeFileSync(join(info, "teleport-attrs.lock"), "{}");
+    writeFileSync(join(info, "attributes"), "* -diff\n");
+
+    const during = fingerprintWorkspace(local);
+    await Bun.sleep(300);
+    rmSync(join(info, "attributes"));
+    rmSync(join(info, "teleport-attrs.lock"));
+    expect(await during).toBe(before);
   });
 
   // admits: boundary-io: proves byte-exact git status, commits, staged/unstaged/MM/deleted/untracked fidelity across real git repos

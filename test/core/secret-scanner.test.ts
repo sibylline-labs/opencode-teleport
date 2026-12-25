@@ -4,6 +4,7 @@ import {
   isTeleportError,
   scanFilenameForSecrets,
   scanPatchAdditions,
+  scanTextForSecrets,
   scanUntrackedFiles,
   shannonEntropy,
 } from "../../src/core/index";
@@ -89,5 +90,51 @@ describe("core secret scanner", () => {
       { path: "notes.txt", ruleId: "aws-access-key", line: 1 },
       { path: "notes.txt", ruleId: "aws-access-key", line: 2 },
     ]);
+  });
+
+  // admits: algorithmic: telling a name from a value rests on word shape plus the code around it; either alone refuses ordinary code or lets a passphrase through
+  test("allows names after a credential key and refuses values, quoted or not", () => {
+    const random = ["X9k2M7pQ4vL8nR1w", "T6yB3cF5hJ0dS9aE"].join("");
+    const base32 = ["JBSWY3DPEHPK3PXP", "MZXW6YTBOI5GQ2LK"].join("");
+    const words = ["violet", "jumping", "walrus", "kitchen"];
+    const snake = words.join("_");
+    const camel = ["Violet", "Jumping", "Walrus", "Kitchen"].join("");
+    const flagged = (line: string): boolean =>
+      scanTextForSecrets("f", line).some((hit) => hit.ruleId === "high-entropy-secret");
+
+    const code = [
+      "const accessToken = getAccessTokenFromRequest(req);",
+      "access_token = get_access_token_from_request(req)",
+      "const accessToken = getOAuth2AccessTokenFromRequest<Claims>(req);",
+      "this.accessToken = credentialProviderResponse.token;",
+      "const refreshToken = previousSessionRefreshToken",
+      "  password: hashedPasswordFromDatabase,",
+      "  accessToken: AccessTokenProviderOptions;",
+      "login(user, password=hashed_password_from_database)",
+      "client_secret = DEFAULT_CLIENT_SECRET_VALUES[env];",
+      "fetchUser({ accessToken: currentSessionAccessToken, id });",
+      "fetchUser({ accessToken: currentSessionAccessToken });",
+    ];
+    expect(code.filter(flagged)).toEqual([]);
+
+    const secrets = [
+      `API_KEY=${random}`,
+      `api_key: ${random}`,
+      `api_key: ${random}, # rotated`,
+      `const apiKey = "${random}";`,
+      `const apiKey = ${random};`,
+      `const password = "${snake}";`,
+      `const password = '${camel}'.trim();`,
+      `PASSWORD=${snake}`,
+      `password: ${snake}`,
+      `password = ${camel}`,
+      `password: ${words.join("-")}`,
+      `password: ${snake} (rotate monthly)`,
+      `login (password: ${snake})`,
+      `Server=db;Password=${camel};Port=1`,
+      `connect(token) // secret: ${base32}`,
+      `const accessToken = getAccessTokenFromRequest(req); // password: ${random}`,
+    ];
+    expect(secrets.filter((line) => !flagged(line))).toEqual([]);
   });
 });
