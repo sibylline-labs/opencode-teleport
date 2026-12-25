@@ -182,6 +182,7 @@ async function createGitBundleBase64(
 export async function captureWorkspace(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
   const limits = resolveTeleportLimits(options.limits);
   const info = await inspectRepo(options.cwd, options.baseSha);
+  assertNoSecrets(scanTextForSecrets("origin URL", info.remoteUrl ?? ""));
 
   if (options.clean) {
     const originDefault = await resolveDefaultOriginBranch(info.worktreeRoot);
@@ -237,7 +238,7 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     ...(await scanSentPatch(info.worktreeRoot, ["HEAD"], worktree_patch)),
     ...(await scanSentPatch(info.worktreeRoot, ["--cached", "HEAD"], staged_patch)),
     ...(await scanSentPatch(info.worktreeRoot, [], unstaged_patch)),
-    ...(await scanUnpushedCommits(info.worktreeRoot, info.baseSha, info.headSha)),
+    ...(await scanUnpushedCommits(info.worktreeRoot, info.headSha)),
   ];
 
   const untrackedPaths = await listUntrackedPaths(info.worktreeRoot);
