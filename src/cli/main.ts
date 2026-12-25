@@ -29,6 +29,7 @@ import {
   resolveMaxUntrackedBytes,
   resolveRemoteTarget,
 } from "./config";
+import { runFleetCommand } from "./fleet-command";
 import {
   CLI_VERSION,
   formatErrorOutput,
@@ -60,6 +61,7 @@ const DEFAULT_IO: CliIo = {
 export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
   let jsonMode = argv.includes("--json");
   try {
+    if (argv[0] === "fleet") return await runFleetCommand(argv.slice(1), io);
     const args = parseCliArgs(argv);
     jsonMode = args.json;
     const env = io.env ?? process.env;

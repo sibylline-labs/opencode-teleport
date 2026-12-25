@@ -18,3 +18,4 @@ export {
   type MaterializedWorkspace,
   type MaterializeWorkspaceOptions,
 } from "./materialize";
+export { addDetachedWorktree, removeUnusedWorktree, worktreeWithBranch } from "./worktree";

@@ -129,6 +129,9 @@ teleport cloud --clean --session "$SESSION_ID"
 # Or batch-offload other running local sessions to Cloud in background:
 teleport offload --clean
 
+# Or lift a lead session together with the sessions it launched (see below):
+teleport fleet push
+
 # 3. Re-attach anytime (mints a fresh short-lived attach token) or pull back locally
 teleport attach <run_id> --session "$SESSION_ID"
 teleport local
@@ -140,6 +143,25 @@ teleport logout
 ```
 
 A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus keeps its subscriptions and messages across the round trip: the cloud session gets what you had not acked, and your laptop gets what the cloud session had not acked. Wait for `teleport cloud` to return before you close the lid. See [Event Bus Handoff](docs/ARCHITECTURE.md#event-bus-handoff).
+
+### Lift a Whole Fleet
+
+One session often launches others: a lead with a worker in each git worktree. If they use the eris event bus, `teleport fleet` moves them together. It needs no list, because the bus knows who launched whom.
+
+```bash
+teleport fleet push --dry-run   # which sessions would move, how many cloud runs, and the most they can spend
+teleport fleet push             # scan every member, then lift them all in parallel
+teleport fleet status           # where each session is, and what its run has spent
+teleport fleet pull             # bring every session back to its own worktree
+```
+
+- **All or nothing until launch.** If any member fails its scan, nothing moves and nobody is interrupted.
+- **Mixed fleets work.** Sessions keep their ids, so a lead in the cloud still talks to a worker on your laptop. Leave one behind with `--exclude <ses_id>`. Sessions on other runtimes always stay.
+- **Each member needs its own checkout.** If a session works in a worktree other than the directory it started in, say so with `--worktree <ses_id>=<path>`.
+- **Run it from outside the fleet.** Lifting a session interrupts its turn, and with it any command that turn is running.
+- **On another machine**, copy the manifest that `push` prints, then run `teleport fleet pull --manifest <file>` inside a clone.
+
+See [Fleet Lift](docs/ARCHITECTURE.md#fleet-lift).
 
 ## Transport Modes
 
@@ -154,7 +176,7 @@ A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus
 
 Every push or pull builds a strict-versioned, self-contained `teleport-bundle@1` envelope:
 
-- **Unpushed git commits**: `git bundle` of `base_sha..HEAD` (capped at 25 MiB; omitted when `base_sha === head_sha`).
+- **Unpushed git commits**: `git bundle` of `base_sha..HEAD` (capped at 25 MiB; omitted when `base_sha === head_sha`). The base is a commit a remote already has, or the first commit when there is no remote.
 - **Dirty tracked edits**: unified diff (`git diff --binary HEAD`) plus exact staged and unstaged patches so `git status --porcelain` is restored identically.
 - **Untracked non-ignored files**: deterministic gzipped POSIX ustar archive (capped at 10 MiB total; rejects binary files, symlinks, path traversal, and secret-scanner hits).
 - **Live OpenCode V2 transcript**: quiesces the session (`interrupt?resume=false` + `wait`) before exporting `{ info, messages }` and re-importing with the exact `ses_...` ID preserved.
@@ -162,7 +184,9 @@ Every push or pull builds a strict-versioned, self-contained `teleport-bundle@1`
 
 ## Security Guardrails
 
-- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before anything leaves your machine—never printing raw secret values in errors or logs.
+- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before the workspace leaves your machine—never printing raw secret values in errors or logs. It covers every changed tracked file (including ones git treats as binary), every untracked file, and the paths, content and metadata of every unpushed commit, even when a later commit removes the secret. A commit counts as pushed when a remote-tracking branch in your clone contains it, so in a repo with no remote the whole history is scanned.
+- **No origin credentials**: a user name or password in an `https://` origin URL is dropped before the URL is sent. SSH addresses such as `git@github.com:org/repo.git` are sent unchanged.
+- **What the scan cannot see**: it matches known filenames and patterns in readable text, so it does not look inside compressed or encrypted files such as archives, PDFs and images. It also does not scan the session transcript: a cloud push redacts the credentials it recognises there, and other transports send the transcript as is.
 - **Strict size & archive caps**: enforces 25 MiB git bundle cap, 10 MiB untracked archive cap, 5 MiB per-file cap, binary NUL refusal, and ustar traversal/symlink refusal.
 - **Host-bound credentials**: Basic auth headers are bound strictly to their configured origin and never forwarded across hosts.
 - **Transactional rollback**: failed patch apply or session re-import restores the pre-operation git worktree and prior session backup automatically.

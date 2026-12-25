@@ -25,6 +25,7 @@ export type HelpTopic =
   | "pull"
   | "attach"
   | "offload"
+  | "fleet"
   | "status";
 
 const HELP_TOPICS = new Set<HelpTopic>([
@@ -37,6 +38,7 @@ const HELP_TOPICS = new Set<HelpTopic>([
   "pull",
   "attach",
   "offload",
+  "fleet",
   "status",
 ]);
 
@@ -99,7 +101,7 @@ function parseCommand(raw: string | undefined): { readonly command: CliCommand; 
   if (raw === "_remote-export") return { command: "_remote-export" };
   throw new TeleportError(
     "invalid_arguments",
-    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, offload, status.`,
+    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, offload, fleet, status.`,
   );
 }
 

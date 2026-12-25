@@ -1,23 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
-  closeSync, constants, existsSync, lstatSync, mkdirSync, openSync,
-  readFileSync, rmSync, statSync, writeFileSync, writeSync,
-} from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
-import {
-  assertNoSecrets, isBinaryContent, packUntrackedFiles, resolveTeleportLimits,
-  scanFilenameForSecrets, scanPatchAdditions, scanTextForSecrets, TeleportError,
+  assertNoSecrets, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
+  scanFilenameForSecrets, scanTextForSecrets, TeleportError,
   type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
 } from "../core/index";
+import { attributesPath, withCaptureLock } from "./capture-lock";
 import { execGit } from "./exec";
 import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths, resolveDefaultOriginBranch } from "./inspect";
-
-const DIFF_BASE_ARGS = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"] as const;
-const ATTRS_LOCK_FILENAME = "teleport-attrs.lock";
-const ATTRS_LOCK_RETRY_MS = 25;
-const ATTRS_LOCK_TIMEOUT_MS = 3000;
-const ATTRS_STALE_LOCK_AGE_MS = 30_000;
+import { DIFF_BASE_ARGS, scanSentPatch, scanUnpushedCommits } from "./secret-scan";
 
 export interface CaptureWorkspaceOptions {
   readonly cwd: string;
@@ -46,48 +39,11 @@ function decodeStrictUtf8(bytes: Uint8Array): string | null {
   }
 }
 
-async function acquireAttrsLock(gitDir: string): Promise<() => void> {
-  const lockPath = join(gitDir, ATTRS_LOCK_FILENAME);
-  const deadline = Date.now() + ATTRS_LOCK_TIMEOUT_MS;
-  while (true) {
-    try {
-      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      try {
-        writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), undefined, "utf8");
-      } finally {
-        closeSync(fd);
-      }
-      return () => {
-        rmSync(lockPath, { force: true });
-      };
-    } catch (err) {
-      if ((err as { code?: string }).code !== "EEXIST") {
-        throw new TeleportError("git_error", `Unable to acquire attributes lock at ${lockPath}.`, { path: lockPath });
-      }
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > ATTRS_STALE_LOCK_AGE_MS) {
-          rmSync(lockPath, { force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new TeleportError("git_error", "Timed out waiting for temporary git attributes lock.", { path: lockPath });
-      }
-      await Bun.sleep(ATTRS_LOCK_RETRY_MS);
-    }
-  }
-}
-
 async function recaptureNonUtf8Patches(
   worktreeRoot: string,
-  gitDir: string,
   needs: { readonly worktree: boolean; readonly staged: boolean; readonly unstaged: boolean },
 ): Promise<{ readonly worktree?: string; readonly staged?: string; readonly unstaged?: string }> {
-  const relAttrs = (await execGit(["rev-parse", "--git-path", "info/attributes"], { cwd: worktreeRoot })).stdout.trim();
-  const attrsPath = isAbsolute(relAttrs) ? relAttrs : join(worktreeRoot, relAttrs);
-  const release = await acquireAttrsLock(gitDir);
+  const attrsPath = await attributesPath(worktreeRoot);
   const existed = existsSync(attrsPath);
   const originalBytes = existed ? new Uint8Array(readFileSync(attrsPath)) : null;
 
@@ -130,7 +86,6 @@ async function recaptureNonUtf8Patches(
     } else {
       rmSync(attrsPath, { force: true });
     }
-    release();
   }
 }
 
@@ -160,6 +115,11 @@ async function createGitBundleBase64(
 
   try {
     await execGit(["bundle", "create", bundlePath, `${baseSha}..HEAD`], { cwd: worktreeRoot });
+    // Only the commits up to headSha were scanned
+    const heads = (await execGit(["bundle", "list-heads", bundlePath], { cwd: worktreeRoot })).stdout.trim();
+    if (heads !== `${headSha} HEAD`) {
+      throw new TeleportError("git_error", "HEAD moved while it was being captured; retry.", { path: worktreeRoot });
+    }
     const bytes = readFileSync(bundlePath);
     if (bytes.byteLength > maxGitBundleBytes) {
       throw new TeleportError(
@@ -174,9 +134,15 @@ async function createGitBundleBase64(
   }
 }
 
-export async function captureWorkspace(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
+/** Captures a workspace, one at a time per repository (see `withCaptureLock`). */
+export function captureWorkspace(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
+  return withCaptureLock(options.cwd, () => captureLocked(options));
+}
+
+async function captureLocked(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
   const limits = resolveTeleportLimits(options.limits);
   const info = await inspectRepo(options.cwd, options.baseSha);
+  assertNoSecrets(scanTextForSecrets("origin URL", info.remoteUrl ?? ""));
 
   if (options.clean) {
     const originDefault = await resolveDefaultOriginBranch(info.worktreeRoot);
@@ -209,19 +175,12 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     execGit([...DIFF_BASE_ARGS], { cwd: info.worktreeRoot }),
   ]);
 
-  // Scan the initial text diff form for secrets BEFORE any binary patch fallback
-  const secretFindings: RejectedSecretItem[] = [
-    ...scanPatchAdditions(worktreePatchRes.stdout),
-    ...scanPatchAdditions(stagedPatchRes.stdout),
-    ...scanPatchAdditions(unstagedPatchRes.stdout),
-  ];
-
   let worktree_patch = decodeStrictUtf8(worktreePatchRes.stdoutBytes);
   let staged_patch = decodeStrictUtf8(stagedPatchRes.stdoutBytes);
   let unstaged_patch = decodeStrictUtf8(unstagedPatchRes.stdoutBytes);
 
   if (worktree_patch === null || staged_patch === null || unstaged_patch === null) {
-    const recaptured = await recaptureNonUtf8Patches(info.worktreeRoot, info.gitDir, {
+    const recaptured = await recaptureNonUtf8Patches(info.worktreeRoot, {
       worktree: worktree_patch === null,
       staged: staged_patch === null,
       unstaged: unstaged_patch === null,
@@ -235,6 +194,13 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
   assertPatchSize(staged_patch, "staged_patch", limits.maxPatchBytes);
   assertPatchSize(unstaged_patch, "unstaged_patch", limits.maxPatchBytes);
 
+  const secretFindings: RejectedSecretItem[] = [
+    ...(await scanSentPatch(info.worktreeRoot, ["HEAD"], worktree_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, ["--cached", "HEAD"], staged_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, [], unstaged_patch)),
+    ...(await scanUnpushedCommits(info.worktreeRoot, info.headSha)),
+  ];
+
   const untrackedPaths = await listUntrackedPaths(info.worktreeRoot);
   const untrackedInputs: UntrackedFileInput[] = [];
 
@@ -242,8 +208,9 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     const absPath = join(info.worktreeRoot, relPath);
     const stat = lstatSync(absPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${relPath}`, {
-        rejected: { unsafeEntries: [{ path: relPath, reason: "symlink or special file" }] },
+      const shown = redactSecretPath(relPath);
+      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${shown}`, {
+        rejected: { unsafeEntries: [{ path: shown, reason: "symlink or special file" }] },
       });
     }
     secretFindings.push(...scanFilenameForSecrets(relPath));

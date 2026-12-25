@@ -23,11 +23,16 @@ src/
     security/
       patterns.ts             # Filename & content secret detection rules
       entropy.ts              # Shannon entropy helper
+      remote-url.ts           # Drops credentials from a git remote URL
       scanner.ts              # Fail-closed secret scanner (never echoes secret values)
       index.ts
     archive/
       ustar.ts                # Pure-TS POSIX ustar tar encoder/decoder
       untracked.ts            # Gzipped untracked archive codec + binary/size guards
+      index.ts
+    fleet/
+      manifest.ts             # teleport-fleet@1 manifest types and strict validator
+      members.ts              # Bus roster parser and who-launched-whom closure
       index.ts
     lease/
       state-machine.ts        # Single-writer lease transition funnel & invariants
@@ -41,8 +46,11 @@ src/
     exec.ts                   # Argv-only Bun.spawn git runner
     inspect.ts                # Repo inspection, base_sha resolution, workspace fingerprint
     capture.ts                # Workspace -> bundle fields capture
+    capture-lock.ts           # One capture at a time per repository, across its worktrees
+    secret-scan.ts            # Secret scan of the sent patches and every unpushed commit
     materialize.ts            # Transactional bundle -> workspace restore with rollback
     lease-store.ts            # O_EXCL lockfile + atomic temp-rename .git/teleport-leases.json store
+    worktree.ts               # Find, add and remove linked worktrees for a fleet pull
   opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client & service discovery
     index.ts
     auth.ts                   # Origin-bound Basic auth header builder
@@ -63,7 +71,9 @@ src/
     cloud-transport.ts        # Sibylline Cloud teleport/export/attach polling adapter
   bus/                        # eris event bus handoff (optional; skipped when eris is absent)
     index.ts
-    handoff.ts                # Argv-only `eris bus pause|status|resume` calls with a deadline
+    exec.ts                   # Argv-only `eris bus` call with a deadline
+    handoff.ts                # Pause, wait for takeover, and resume a session's subscriptions
+    roster.ts                 # The sessions live on the bus
   engine/                     # Plane 5: Transactional push, pull, offload, attach, status orchestrators
     index.ts
     progress.ts               # Structured progress event types
@@ -71,6 +81,12 @@ src/
     pull.ts                   # Pull orchestrator (worktree-preserving on clean leases)
     pull-model.ts             # Post-import local model lookup, provider remap & fallback warnings
     pull-target.ts            # Pull target, handed-off lease lookup & transport builder
+    fleet-plan.ts             # Fleet discovery, scan of every member, and budget
+    fleet-push.ts             # Parallel launch behind a gate that opens when all are packed
+    fleet-status.ts           # Where each member is, from its lease and its run
+    fleet-pull.ts             # Parallel restore, adding worktrees where one is missing
+    fleet-store.ts            # Per-user fleet manifests
+    fleet-failure.ts          # Per-member failures and the error for a lift that moved nothing
     offload.ts                # Multi-session batch offload & on-demand attach resolution
     status.ts
   plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC + native ./tui)
@@ -89,6 +105,9 @@ src/
     index.ts
     args.ts                   # Subcommand & flag parser
     config.ts                 # Target/env/config resolver
+    fleet-args.ts             # `teleport fleet` flag parser
+    fleet-command.ts          # `teleport fleet push|status|pull` handler
+    fleet-output.ts           # Fleet text & JSON formatters
     cloud-commands.ts         # login / logout / whoami CLI handlers
     help.ts                   # CLI version, global help, and per-subcommand help text
     output.ts                 # Text & JSON output formatters
