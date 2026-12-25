@@ -87,16 +87,12 @@ async function scanMerge(cwd: string, merge: string, parents: readonly string[])
 }
 
 /**
- * Scans the metadata, paths and file versions of every commit in `baseSha..headSha`, including ones a
- * later commit undoes. Commits already on a remote are skipped: merging one in does not disclose it.
+ * Scans the metadata, paths and file versions of every commit up to `headSha` that no remote-tracking
+ * ref holds, including ones a later commit undoes. The bundle's base plays no part: a patch shows lines
+ * from older commits too, and a base is not proof that anyone else has them.
  */
-export async function scanUnpushedCommits(
-  cwd: string,
-  baseSha: CommitSha,
-  headSha: CommitSha,
-): Promise<RejectedSecretItem[]> {
-  if (baseSha === headSha) return [];
-  const listed = await gitObjects(cwd, ["rev-list", "--parents", `${baseSha}..${headSha}`, "--not", "--remotes"]);
+export async function scanUnpushedCommits(cwd: string, headSha: CommitSha): Promise<RejectedSecretItem[]> {
+  const listed = await gitObjects(cwd, ["rev-list", "--parents", headSha, "--not", "--remotes"]);
   const commits = listed.split("\n").filter((line) => line.length > 0).map((line) => line.split(" "));
   const findings: RejectedSecretItem[] = [];
 

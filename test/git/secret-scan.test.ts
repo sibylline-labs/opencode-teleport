@@ -2,11 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isTeleportError, type TeleportError } from "../../src/core/index";
+import { isTeleportError, parseCommitSha, type CommitSha, type TeleportError } from "../../src/core/index";
 import { captureWorkspace, execGit } from "../../src/git/index";
 
 // Built at runtime so no key-shaped literal is ever committed
 const FAKE_KEY = ["AKIA", "9876543210ABCDEF"].join("");
+const FAKE_TOKEN = ["not", "a", "real", "token"].join("-");
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
 
 const tempDirs: string[] = [];
@@ -52,9 +53,9 @@ async function createPushedRepo(): Promise<Repo> {
   return { dir, git, write, commit };
 }
 
-async function captureError(cwd: string): Promise<TeleportError> {
+async function captureError(cwd: string, baseSha?: CommitSha): Promise<TeleportError> {
   try {
-    await captureWorkspace({ cwd });
+    await captureWorkspace({ cwd, ...(baseSha !== undefined ? { baseSha } : {}) });
   } catch (err) {
     if (isTeleportError(err)) return err;
     throw err;
@@ -168,6 +169,33 @@ const REFUSED: readonly RefusedCase[] = [
     ruleId: "aws-access-key",
     arrange: async ({ git }) => {
       await git("commit", "--allow-empty", "--author", `${FAKE_KEY} <dev@example.com>`, "-m", "empty");
+    },
+  },
+  {
+    name: "an edit beside a key in an unpushed commit of the local branch HEAD tracks",
+    path: "app.ts",
+    ruleId: "aws-access-key",
+    arrange: async ({ write, commit, git }) => {
+      write("app.ts", `one\nkey = ${FAKE_KEY}\ntwo\n`);
+      await commit("add");
+      await git("checkout", "-b", "feat", "--track", "main");
+      write("app.ts", `one\nkey = ${FAKE_KEY}\ntwo edited\n`);
+    },
+  },
+  {
+    name: "a key in the first commit of a repo with no remote",
+    path: "fixture.txt",
+    ruleId: "aws-access-key",
+    arrange: async ({ git }) => {
+      await git("remote", "remove", "origin");
+    },
+  },
+  {
+    name: "a key in the path of the origin URL",
+    path: "origin URL",
+    ruleId: "aws-access-key",
+    arrange: async ({ git }) => {
+      await git("remote", "set-url", "origin", `https://example.com/${FAKE_KEY}/r.git`);
     },
   },
   {
@@ -300,5 +328,66 @@ describe("secret scan covers everything a capture sends", () => {
     const err = await captureError(dir);
     expect(err.code).toBe("git_error");
     expect(err.message).toContain("changed while");
+  });
+
+  // admits: boundary-io: a base can name a commit this clone never saw on a remote, so it must be packed from as asked and still be scanned
+  test("packs from an explicit base no remote has, and refuses a key in it", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    const head = async (): Promise<CommitSha> => parseCommitSha((await git("rev-parse", "HEAD")).trim(), "base_sha");
+    write("feat.txt", "feat\n");
+    await commit("unpushed");
+    const base = await head();
+    expect((await captureWorkspace({ cwd: dir, baseSha: base })).repo.base_sha).toBe(base);
+
+    write("app.ts", `key = ${FAKE_KEY}\n`);
+    await commit("add");
+    const err = await captureError(dir, await head());
+    expect(err.code).toBe("secret_detected");
+    expect(err.details?.rejected?.secrets).toContainEqual(expect.objectContaining({ path: "app.ts" }));
+  });
+
+  // admits: boundary-io: git resolves the upstream and what a remote holds; the other side can only apply a bundle that starts at a pushed commit
+  test("packs a branch that tracks a local branch from the newest pushed commit", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    await git("remote", "rename", "origin", "fork");
+    const pushed = (await git("rev-parse", "refs/remotes/fork/main")).trim();
+    write("app.ts", "edited\n");
+    await commit("unpushed");
+    await git("checkout", "-b", "feat", "--track", "main");
+
+    const captured = await captureWorkspace({ cwd: dir });
+    expect(String(captured.repo.base_sha)).toBe(pushed);
+    expect(captured.git_bundle).not.toBeNull();
+  });
+});
+
+describe("the origin URL a capture sends", () => {
+  // admits: boundary-io: only git knows the effective URL, and each credential shape here once left the machine
+  test("drops credentials and leaves SSH addresses alone", async () => {
+    const { dir, git } = await createPushedRepo();
+    const cases = [
+      [`https://user:${FAKE_TOKEN}@example.com/o/r.git`, "https://example.com/o/r.git"],
+      [`https://${FAKE_TOKEN}@example.com/o/r.git`, "https://example.com/o/r.git"],
+      [`http://user@corp:${FAKE_TOKEN}@example.com:8080/o/r.git`, "http://example.com:8080/o/r.git"],
+      [`ssh://git:${FAKE_TOKEN}@example.com/o/r.git`, "ssh://git@example.com/o/r.git"],
+      ["ssh://git@example.com:22/o/r.git", "ssh://git@example.com:22/o/r.git"],
+      ["git@example.com:o/r.git", "git@example.com:o/r.git"],
+      ["https://example.com/@scope/r.git", "https://example.com/@scope/r.git"],
+    ] as const;
+    for (const [configured, sent] of cases) {
+      await git("remote", "set-url", "origin", configured);
+      expect((await captureWorkspace({ cwd: dir, clean: true })).repo.remote_url).toBe(sent);
+    }
+  });
+
+  // admits: boundary-io: `insteadOf` adds the credential when git resolves the URL, so the configured origin looks clean
+  test("drops a credential git adds through insteadOf", async () => {
+    const { dir, git } = await createPushedRepo();
+    await git("remote", "set-url", "origin", "https://example.com/o/r.git");
+    await git("config", `url.https://user:${FAKE_TOKEN}@example.com/.insteadOf`, "https://example.com/");
+
+    const captured = await captureWorkspace({ cwd: dir });
+    expect(captured.repo.remote_url).toBe("https://example.com/o/r.git");
+    expect(JSON.stringify(captured)).not.toContain(FAKE_TOKEN);
   });
 });
