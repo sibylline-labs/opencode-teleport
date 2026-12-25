@@ -72,6 +72,11 @@ export const SECRET_CONTENT_RULES: readonly SecretContentRule[] = [
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/,
   },
   {
+    id: "gitlab-token",
+    reason: "GitLab access token detected",
+    pattern: /\bgl(?:pat|dt|rt|ptt|soat)-[A-Za-z0-9_-]{20,}/,
+  },
+  {
     id: "anthropic-api-key",
     reason: "Anthropic API key detected",
     pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/,

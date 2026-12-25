@@ -29,6 +29,8 @@ export async function execGit(argv: readonly string[], options: GitExecOptions):
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: "0",
+      // A replace ref is local: a bundle packs the real object, so every read must see that one
+      GIT_NO_REPLACE_OBJECTS: "1",
       LC_ALL: "C",
     },
   });

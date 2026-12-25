@@ -1,7 +1,6 @@
-export { captureWorkspace, type CapturedWorkspace, type CaptureWorkspaceOptions } from "./capture";
+export { captureWorkspace, fingerprintWorkspace, type CapturedWorkspace, type CaptureWorkspaceOptions } from "./capture";
 export { execGit, type GitExecOptions, type GitExecResult } from "./exec";
 export {
-  computeWorkspaceFingerprint,
   inspectRepo,
   listUntrackedPaths,
   resolveDefaultOriginBranch,

@@ -6,7 +6,7 @@ import {
   type SessionModelRef, type TeleportBundleV1, type TeleportLimits,
 } from "../core/index";
 import {
-  computeWorkspaceFingerprint, inspectRepo, materializeWorkspace, mutateSessionLease,
+  fingerprintWorkspace, inspectRepo, materializeWorkspace, mutateSessionLease,
   readSessionLease,
 } from "../git/index";
 import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
@@ -160,7 +160,7 @@ async function applyPulledBundle(params: {
 
 export async function teleportPull(options: TeleportPullOptions): Promise<TeleportPullResult> {
   const localInfo = await inspectRepo(options.localDir);
-  const currentFingerprint = await computeWorkspaceFingerprint(localInfo.worktreeRoot);
+  const currentFingerprint = await fingerprintWorkspace(localInfo.worktreeRoot);
   const dirtyCount = localInfo.porcelainStatus.split("\n").filter((line) => line.trim().length > 0).length;
   const explicitRunId = options.runId !== undefined ? parseRunId(options.runId, "run_id") : undefined;
   const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
