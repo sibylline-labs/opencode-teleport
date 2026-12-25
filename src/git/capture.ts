@@ -2,16 +2,15 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  assertNoSecrets, isBinaryContent, packUntrackedFiles, resolveTeleportLimits,
-  scanFilenameForSecrets, scanPatchAdditions, scanTextForSecrets, TeleportError,
+  assertNoSecrets, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
+  scanFilenameForSecrets, scanTextForSecrets, TeleportError,
   type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
 } from "../core/index";
 import { attributesPath, withCaptureLock } from "./capture-lock";
 import { execGit } from "./exec";
 import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths, resolveDefaultOriginBranch } from "./inspect";
-
-const DIFF_BASE_ARGS = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"] as const;
+import { DIFF_BASE_ARGS, scanSentPatch, scanUnpushedCommits } from "./secret-scan";
 
 export interface CaptureWorkspaceOptions {
   readonly cwd: string;
@@ -116,6 +115,11 @@ async function createGitBundleBase64(
 
   try {
     await execGit(["bundle", "create", bundlePath, `${baseSha}..HEAD`], { cwd: worktreeRoot });
+    // Only the commits up to headSha were scanned
+    const heads = (await execGit(["bundle", "list-heads", bundlePath], { cwd: worktreeRoot })).stdout.trim();
+    if (heads !== `${headSha} HEAD`) {
+      throw new TeleportError("git_error", "HEAD moved while it was being captured; retry.", { path: worktreeRoot });
+    }
     const bytes = readFileSync(bundlePath);
     if (bytes.byteLength > maxGitBundleBytes) {
       throw new TeleportError(
@@ -138,6 +142,7 @@ export function captureWorkspace(options: CaptureWorkspaceOptions): Promise<Capt
 async function captureLocked(options: CaptureWorkspaceOptions): Promise<CapturedWorkspace> {
   const limits = resolveTeleportLimits(options.limits);
   const info = await inspectRepo(options.cwd, options.baseSha);
+  assertNoSecrets(scanTextForSecrets("origin URL", info.remoteUrl ?? ""));
 
   if (options.clean) {
     const originDefault = await resolveDefaultOriginBranch(info.worktreeRoot);
@@ -170,13 +175,6 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
     execGit([...DIFF_BASE_ARGS], { cwd: info.worktreeRoot }),
   ]);
 
-  // Scan the initial text diff form for secrets BEFORE any binary patch fallback
-  const secretFindings: RejectedSecretItem[] = [
-    ...scanPatchAdditions(worktreePatchRes.stdout),
-    ...scanPatchAdditions(stagedPatchRes.stdout),
-    ...scanPatchAdditions(unstagedPatchRes.stdout),
-  ];
-
   let worktree_patch = decodeStrictUtf8(worktreePatchRes.stdoutBytes);
   let staged_patch = decodeStrictUtf8(stagedPatchRes.stdoutBytes);
   let unstaged_patch = decodeStrictUtf8(unstagedPatchRes.stdoutBytes);
@@ -196,6 +194,13 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
   assertPatchSize(staged_patch, "staged_patch", limits.maxPatchBytes);
   assertPatchSize(unstaged_patch, "unstaged_patch", limits.maxPatchBytes);
 
+  const secretFindings: RejectedSecretItem[] = [
+    ...(await scanSentPatch(info.worktreeRoot, ["HEAD"], worktree_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, ["--cached", "HEAD"], staged_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, [], unstaged_patch)),
+    ...(await scanUnpushedCommits(info.worktreeRoot, info.headSha)),
+  ];
+
   const untrackedPaths = await listUntrackedPaths(info.worktreeRoot);
   const untrackedInputs: UntrackedFileInput[] = [];
 
@@ -203,8 +208,9 @@ async function captureLocked(options: CaptureWorkspaceOptions): Promise<Captured
     const absPath = join(info.worktreeRoot, relPath);
     const stat = lstatSync(absPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${relPath}`, {
-        rejected: { unsafeEntries: [{ path: relPath, reason: "symlink or special file" }] },
+      const shown = redactSecretPath(relPath);
+      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${shown}`, {
+        rejected: { unsafeEntries: [{ path: shown, reason: "symlink or special file" }] },
       });
     }
     secretFindings.push(...scanFilenameForSecrets(relPath));

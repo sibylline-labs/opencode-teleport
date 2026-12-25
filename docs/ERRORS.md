@@ -19,8 +19,8 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `secret_detected`
 - **Exit code**: `4`
-- **Cause**: Fail-closed secret scanner flagged one or more untracked files or dirty diff additions (e.g., `.env`, `.secret.env`, `.dev-credentials`, private keys, provider tokens, or high-entropy secrets).
-- **Fix**: Remove or `.gitignore` the flagged file(s) listed in `rejected.secrets` and retry. Secret values are intentionally omitted from output.
+- **Cause**: Fail-closed secret scanner flagged an untracked file, a changed tracked file, an unpushed commit (its paths, content, or metadata such as the message and author), or the `origin URL`, e.g., `.env`, `.secret.env`, `.dev-credentials`, private keys, provider tokens, or high-entropy secrets. The rule `unscannable-content` means a change could not be read as text, usually because a merge conflict is unresolved.
+- **Fix**: Remove or `.gitignore` the flagged file(s) listed in `rejected.secrets` and retry. When the reason names an unpushed commit, a new commit that deletes the secret is not enough, because the old version is still sent: rewrite that commit (`git rebase -i` or `git commit --amend`) and rotate the secret if it was shared. If the commit is already on a remote, run `git fetch` so your clone knows. A repo with no remote has its whole history scanned. Secret values are intentionally omitted from output, and a file name that holds one is shown as `[redacted]`.
 
 ## `binary_file_refused`
 - **Exit code**: `4`

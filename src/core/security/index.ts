@@ -10,8 +10,10 @@ export {
   type SecretContentRule,
   type SecretFilenameRule,
 } from "./patterns";
+export { stripUrlCredentials } from "./remote-url";
 export {
   assertNoSecrets,
+  redactSecretPath,
   scanFilenameForSecrets,
   scanPatchAdditions,
   scanTextForSecrets,

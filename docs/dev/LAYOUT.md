@@ -23,6 +23,7 @@ src/
     security/
       patterns.ts             # Filename & content secret detection rules
       entropy.ts              # Shannon entropy helper
+      remote-url.ts           # Drops credentials from a git remote URL
       scanner.ts              # Fail-closed secret scanner (never echoes secret values)
       index.ts
     archive/
@@ -46,6 +47,7 @@ src/
     inspect.ts                # Repo inspection, base_sha resolution, workspace fingerprint
     capture.ts                # Workspace -> bundle fields capture
     capture-lock.ts           # One capture at a time per repository, across its worktrees
+    secret-scan.ts            # Secret scan of the sent patches and every unpushed commit
     materialize.ts            # Transactional bundle -> workspace restore with rollback
     lease-store.ts            # O_EXCL lockfile + atomic temp-rename .git/teleport-leases.json store
     worktree.ts               # Find, add and remove linked worktrees for a fleet pull

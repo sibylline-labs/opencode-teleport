@@ -70,4 +70,24 @@ describe("core secret scanner", () => {
     expect(shannonEntropy("aaaaaaaaaa")).toBe(0);
     expect(shannonEntropy("aB3dE5fG7hI9jK1lM3nO")).toBeGreaterThan(3.5);
   });
+
+  // admits: algorithmic: inside a hunk only the line counts separate content from headers; an added line starting with "++" was once read as a header and skipped
+  test("scans added lines that look like file headers", () => {
+    const awsKey = ["AKIA", "9876543210ABCDEF"].join("");
+    const patch = [
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1 +1,2 @@",
+      "-old",
+      `+++ b/${awsKey}`,
+      `+++ ${awsKey}`,
+      "\\ No newline at end of file",
+    ].join("\n");
+
+    const hits = scanPatchAdditions(patch);
+    expect(hits.map(({ path, ruleId, line }) => ({ path, ruleId, line }))).toEqual([
+      { path: "notes.txt", ruleId: "aws-access-key", line: 1 },
+      { path: "notes.txt", ruleId: "aws-access-key", line: 2 },
+    ]);
+  });
 });
