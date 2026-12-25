@@ -162,7 +162,8 @@ Every push or pull builds a strict-versioned, self-contained `teleport-bundle@1`
 
 ## Security Guardrails
 
-- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before anything leaves your machine—never printing raw secret values in errors or logs.
+- **Fail-closed secret scanning**: blocks `.env`, `.secret.env`, `.dev-credentials`, private keys, cloud/provider tokens, and high-entropy secrets before the workspace leaves your machine—never printing raw secret values in errors or logs. It covers every changed tracked file (including ones git treats as binary), every untracked file, and the paths, content and metadata of every unpushed commit, even when a later commit removes the secret.
+- **What the scan cannot see**: it matches known filenames and patterns in readable text, so it does not look inside compressed or encrypted files such as archives, PDFs and images. It also does not scan the session transcript: a cloud push redacts the credentials it recognises there, and other transports send the transcript as is.
 - **Strict size & archive caps**: enforces 25 MiB git bundle cap, 10 MiB untracked archive cap, 5 MiB per-file cap, binary NUL refusal, and ustar traversal/symlink refusal.
 - **Host-bound credentials**: Basic auth headers are bound strictly to their configured origin and never forwarded across hosts.
 - **Transactional rollback**: failed patch apply or session re-import restores the pre-operation git worktree and prior session backup automatically.

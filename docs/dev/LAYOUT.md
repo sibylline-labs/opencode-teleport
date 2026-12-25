@@ -41,6 +41,7 @@ src/
     exec.ts                   # Argv-only Bun.spawn git runner
     inspect.ts                # Repo inspection, base_sha resolution, workspace fingerprint
     capture.ts                # Workspace -> bundle fields capture
+    secret-scan.ts            # Secret scan of the sent patches and every unpushed commit
     materialize.ts            # Transactional bundle -> workspace restore with rollback
     lease-store.ts            # O_EXCL lockfile + atomic temp-rename .git/teleport-leases.json store
   opencode/                   # Plane 3: OpenCode V2 server HTTP/CLI client & service discovery

@@ -12,6 +12,7 @@ export {
 } from "./patterns";
 export {
   assertNoSecrets,
+  redactSecretPath,
   scanFilenameForSecrets,
   scanPatchAdditions,
   scanTextForSecrets,

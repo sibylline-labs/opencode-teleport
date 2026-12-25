@@ -14,49 +14,47 @@ function normalizePath(path: string): { readonly normalized: string; readonly ba
   return { normalized, baseName };
 }
 
-export function scanFilenameForSecrets(path: string): RejectedSecretItem[] {
-  const { normalized, baseName } = normalizePath(path);
-  const hits: RejectedSecretItem[] = [];
-  for (const rule of SECRET_FILENAME_RULES) {
-    if (rule.test(normalized, baseName)) {
-      hits.push({ path: normalized, ruleId: rule.id, reason: rule.reason });
-    }
+function matchContentRules(line: string): { readonly ruleId: string; readonly reason: string }[] {
+  // UTF-16 text puts a NUL beside every ASCII character, so also match with the NULs dropped
+  const views = line.includes("\0") ? [line, line.replaceAll("\0", "")] : [line];
+  const hits = SECRET_CONTENT_RULES.filter((rule) => views.some((view) => rule.pattern.test(view))).map(
+    ({ id, reason }) => ({ ruleId: id, reason }),
+  );
+  if (views.some(hasHighEntropySecretAssignment)) {
+    hits.push({ ruleId: "high-entropy-secret", reason: "High-entropy credential assignment detected" });
   }
   return hits;
 }
 
-export function scanTextForSecrets(path: string, text: string): RejectedSecretItem[] {
+/** The path as an error may show it: a name that holds a secret is itself a secret value. */
+export function redactSecretPath(path: string): string {
   const { normalized } = normalizePath(path);
-  const hits: RejectedSecretItem[] = [];
-  const seen = new Set<string>();
-  const lines = text.split(/\r?\n/);
+  if (matchContentRules(normalized).length === 0) return normalized;
+  const masked = normalized
+    .split("/")
+    .map((segment) => (matchContentRules(segment).length > 0 ? "[redacted]" : segment))
+    .join("/");
+  return matchContentRules(masked).length > 0 ? "[redacted]" : masked;
+}
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const lineText = lines[idx] ?? "";
-    const lineNum = idx + 1;
-    for (const rule of SECRET_CONTENT_RULES) {
-      if (rule.pattern.test(lineText)) {
-        const key = `${rule.id}:${lineNum}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          hits.push({ path: normalized, ruleId: rule.id, reason: rule.reason, line: lineNum });
-        }
-      }
-    }
-    if (hasHighEntropySecretAssignment(lineText)) {
-      const key = `high-entropy-secret:${lineNum}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        hits.push({
-          path: normalized,
-          ruleId: "high-entropy-secret",
-          reason: "High-entropy credential assignment detected",
-          line: lineNum,
-        });
-      }
-    }
-  }
-  return hits;
+/** Applies the filename rules to a path, and the content rules too, since the path itself is sent. */
+export function scanFilenameForSecrets(path: string): RejectedSecretItem[] {
+  const { normalized, baseName } = normalizePath(path);
+  const shown = redactSecretPath(path);
+  return [
+    ...SECRET_FILENAME_RULES.filter((rule) => rule.test(normalized, baseName)).map(({ id, reason }) => ({
+      path: shown, ruleId: id, reason,
+    })),
+    ...matchContentRules(normalized).map(({ ruleId, reason }) => ({
+      path: shown, ruleId, reason: `${reason} in the file path`,
+    })),
+  ];
+}
+
+export function scanTextForSecrets(path: string, text: string): RejectedSecretItem[] {
+  return text.split(/\r?\n/).flatMap((line, idx) =>
+    matchContentRules(line).map((hit) => ({ path: redactSecretPath(path), ...hit, line: idx + 1 })),
+  );
 }
 
 export function scanUntrackedFiles(files: readonly ScannableFile[]): RejectedSecretItem[] {
@@ -68,43 +66,73 @@ export function scanUntrackedFiles(files: readonly ScannableFile[]): RejectedSec
   return findings;
 }
 
+const HUNK_HEADER_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const COMMIT_LINE_RE = /^[0-9a-f]{40}$/;
+/** What git prints in place of a two-way text hunk: a binary change, or an unresolved merge. */
+const UNSCANNABLE_LINE_RE = /^(?:GIT binary patch$|Binary files |@@@ |\* Unmerged path )/;
+
+function parseNewPath(header: string): string | null {
+  const name = header.slice("+++ ".length).replace(/\t$/, "").replace(/^"(.*)"$/, "$1");
+  return name === "/dev/null" ? null : name.replace(/^b\//, "");
+}
+
+/**
+ * Scans the added lines of a two-way patch, or of `git diff-tree --stdin` output, where a bare
+ * commit id introduces each commit's patch. Content it cannot read is itself a finding.
+ */
 export function scanPatchAdditions(patch: string): RejectedSecretItem[] {
-  if (patch.length === 0) return [];
   const findings: RejectedSecretItem[] = [];
   let currentPath = "<patch>";
   let currentLine = 0;
+  let origin = "";
+  // Lines the open hunk still owes: inside one, a line is content however much it looks like a header
+  let oldLeft = 0;
+  let newLeft = 0;
 
-  for (const rawLine of patch.split(/\r?\n/)) {
-    if (rawLine.startsWith("+++ b/")) {
-      currentPath = rawLine.slice("+++ b/".length);
-      findings.push(...scanFilenameForSecrets(currentPath));
-      continue;
-    }
-    if (rawLine.startsWith("@@ ")) {
-      const match = /\+(\d+)/.exec(rawLine);
-      currentLine = match?.[1] !== undefined ? Number.parseInt(match[1], 10) - 1 : 0;
-      continue;
-    }
-    if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
+  for (const rawLine of patch.split("\n")) {
+    if (oldLeft > 0 || newLeft > 0) {
+      const mark = rawLine[0];
+      if (mark === "\\") continue;
+      if (mark !== "+") oldLeft -= 1;
+      if (mark === "-") continue;
+      newLeft -= 1;
       currentLine += 1;
-      const added = rawLine.slice(1);
-      for (const hit of scanTextForSecrets(currentPath, added)) {
-        findings.push({
-          path: currentPath,
-          ruleId: hit.ruleId,
-          reason: hit.reason,
-          line: currentLine,
-        });
+      if (mark !== "+") continue;
+      for (const hit of scanTextForSecrets(currentPath, rawLine.slice(1))) {
+        findings.push({ ...hit, reason: hit.reason + origin, line: currentLine });
       }
-    } else if (!rawLine.startsWith("-")) {
-      currentLine += 1;
+      continue;
+    }
+
+    const hunk = HUNK_HEADER_RE.exec(rawLine);
+    if (hunk !== null) {
+      oldLeft = Number(hunk[1] ?? 1);
+      currentLine = Number(hunk[2]) - 1;
+      newLeft = Number(hunk[3] ?? 1);
+    } else if (rawLine.startsWith("+++ ")) {
+      const path = parseNewPath(rawLine);
+      if (path === null) continue;
+      currentPath = path;
+      findings.push(...scanFilenameForSecrets(path).map((hit) => ({ ...hit, reason: hit.reason + origin })));
+    } else if (COMMIT_LINE_RE.test(rawLine)) {
+      origin = ` in unpushed commit ${rawLine.slice(0, 12)}`;
+    } else if (UNSCANNABLE_LINE_RE.test(rawLine)) {
+      findings.push({
+        path: redactSecretPath(
+          rawLine.startsWith("* Unmerged path ") ? rawLine.slice("* Unmerged path ".length) : currentPath,
+        ),
+        ruleId: "unscannable-content",
+        reason: `Change cannot be read as text (binary data or an unresolved merge)${origin}`,
+      });
     }
   }
   return findings;
 }
 
-export function assertNoSecrets(findings: readonly RejectedSecretItem[]): void {
-  if (findings.length === 0) return;
+export function assertNoSecrets(reported: readonly RejectedSecretItem[]): void {
+  if (reported.length === 0) return;
+  // One change can be seen in several patches
+  const findings = [...new Map(reported.map((f) => [JSON.stringify([f.path, f.ruleId, f.line, f.reason]), f])).values()];
   const uniquePaths = [...new Set(findings.map((f) => f.path))];
   const uniqueRules = [...new Set(findings.map((f) => f.ruleId))];
   throw new TeleportError(
