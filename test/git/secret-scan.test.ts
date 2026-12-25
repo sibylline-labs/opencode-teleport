@@ -156,10 +156,33 @@ const REFUSED: readonly RefusedCase[] = [
   },
   {
     name: "an unpushed commit message",
-    path: "commit message",
+    path: "commit metadata",
     ruleId: "aws-access-key",
     arrange: async ({ git }) => {
       await git("commit", "--allow-empty", "-m", `rotate ${FAKE_KEY}`);
+    },
+  },
+  {
+    name: "an unpushed commit's author",
+    path: "commit metadata",
+    ruleId: "aws-access-key",
+    arrange: async ({ git }) => {
+      await git("commit", "--allow-empty", "--author", `${FAKE_KEY} <dev@example.com>`, "-m", "empty");
+    },
+  },
+  {
+    name: "a key in an untracked file's name",
+    path: "notes/[redacted]",
+    ruleId: "aws-access-key",
+    arrange: async ({ write }) => write(`notes/${FAKE_KEY}.pem`, "x\n"),
+  },
+  {
+    name: "a key in a path one unpushed commit adds",
+    path: "[redacted]/a.txt",
+    ruleId: "aws-access-key",
+    arrange: async ({ write, commit }) => {
+      write(`${FAKE_KEY}/a.txt`, "x\n");
+      await commit("add");
     },
   },
 ];
@@ -200,6 +223,38 @@ describe("secret scan covers everything a capture sends", () => {
     const captured = await captureWorkspace({ cwd: dir });
     expect(captured.git_bundle).not.toBeNull();
     expect(captured.worktree_patch).toContain("GIT binary patch");
+  });
+
+  // admits: boundary-io: commits already on a remote are in base..HEAD after such a merge, and rewriting them is not an option
+  test("captures a pushed branch that merged a pushed main holding a flagged file", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    await git("checkout", "-b", "feat");
+    write("feat.txt", "feat\n");
+    await commit("feat");
+    await git("push", "-u", "origin", "feat");
+    await git("checkout", "main");
+    write(".npmrc", `key = ${FAKE_KEY}\n`);
+    await commit("main");
+    await git("push");
+    await git("checkout", "feat");
+    await git("merge", "--no-edit", "main");
+
+    expect((await captureWorkspace({ cwd: dir })).git_bundle).not.toBeNull();
+  });
+
+  // admits: boundary-io: git pairs renames differently for text and binary diffs, which must not read as a file changing during capture
+  test("captures a rename that changes line endings beside a non-UTF-8 edit", async () => {
+    const { dir, git, write, commit } = await createPushedRepo();
+    await git("config", "core.autocrlf", "false");
+    const lines = Array.from({ length: 40 }, (_, i) => `line number ${i}`);
+    write("lf.txt", `${lines.join("\n")}\n`);
+    await commit("add");
+    await git("mv", "lf.txt", "crlf.txt");
+    write("crlf.txt", `${lines.join("\r\n")}\r\n`);
+    write("app.ts", Buffer.from([0x63, 0xe9, 0x0a]));
+    await git("add", "--all");
+
+    expect((await captureWorkspace({ cwd: dir })).worktree_patch).toContain("GIT binary patch");
   });
 
   // admits: boundary-io: user git config changes diff prefixes, blank context lines and rename detection, any of which could hide a line from the parser

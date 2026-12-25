@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  assertNoSecrets, isBinaryContent, packUntrackedFiles, resolveTeleportLimits,
+  assertNoSecrets, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
   scanFilenameForSecrets, scanTextForSecrets, TeleportError,
   type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
@@ -247,8 +247,9 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     const absPath = join(info.worktreeRoot, relPath);
     const stat = lstatSync(absPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${relPath}`, {
-        rejected: { unsafeEntries: [{ path: relPath, reason: "symlink or special file" }] },
+      const shown = redactSecretPath(relPath);
+      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${shown}`, {
+        rejected: { unsafeEntries: [{ path: shown, reason: "symlink or special file" }] },
       });
     }
     secretFindings.push(...scanFilenameForSecrets(relPath));
