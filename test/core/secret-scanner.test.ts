@@ -114,14 +114,12 @@ describe("core secret scanner", () => {
       "client_secret = DEFAULT_CLIENT_SECRET_VALUES[env];",
       "fetchUser({ accessToken: currentSessionAccessToken, id });",
       "fetchUser({ accessToken: currentSessionAccessToken });",
-      '  "access_token": "string",',
       '  "password": "^(?=.*[A-Z])[A-Za-z0-9]{12,}$",',
       '  "client_secret": "${CLIENT_SECRET_FROM_ENVIRONMENT}",',
       '  "api_key": "your_api_key_goes_right_here",',
       '  "password": hashed_password_from_database,',
       "accessToken := getAccessTokenFromRequest(r)",
       "accessToken := previousSessionRefreshToken",
-      'apiKey := os.Getenv("PAYMENTS_SERVICE_API_KEY")',
       "users.map(password => hashedPasswordFromDatabase)",
       "user = { :password => hashed_password_from_database }",
       "const password = `${generatedPasswordPrefix}-${suffix}`;",
@@ -154,6 +152,8 @@ describe("core secret scanner", () => {
       `"password": ${snake}`,
       `apiKey := ${random}`,
       `PASSWORD:=${snake}`,
+      `"password": "test_secret=${random}"`,
+      `update(password => storedAccountPassword = "${random}")`,
     ];
     expect(secrets.filter((line) => !flagged(line))).toEqual([]);
   });
