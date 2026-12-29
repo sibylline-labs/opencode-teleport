@@ -82,7 +82,7 @@ src/
   plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC + native ./tui)
     index.ts
     rpc.ts                    # Exported via "./rpc" (Rpc.define contract & progress events)
-    rpc-rex.ts                # Rex host list method of the RPC contract
+    rpc-rex.ts                # Rex host list & directory status shapes of the RPC contract
     commands.ts               # /teleport slash argument parser & local server resolver
     server.ts                 # Plugin.define server setup (prompt lease guard, TeleportRpc)
     server-handlers.ts        # Server RPC handlers for push, pull, sessions, Rex hosts, offload, login

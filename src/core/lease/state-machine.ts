@@ -36,6 +36,8 @@ export interface SessionLeaseRecord {
   readonly handoff_fingerprint: string | null;
   readonly handoff_model?: SessionModelRef | null;
   readonly workspace_mode?: WorkspaceMode;
+  /** The remote release whose files the last pull restored here; absent after a transcript-only pull. */
+  readonly returned_lease_id?: LeaseId;
   readonly updated_at: string;
 }
 
@@ -219,7 +221,7 @@ export function assertLocalCanPull(
 
 export function reclaimLocalLease(
   current: SessionLeaseRecord | undefined,
-  input: { readonly sessionId: SessionId; readonly leaseId?: LeaseId; readonly nowIso: string },
+  input: { readonly sessionId: SessionId; readonly leaseId?: LeaseId; readonly filesRestored?: boolean; readonly nowIso: string },
 ): SessionLeaseRecord {
   const generation = (current?.generation ?? 0) + 1;
   return {
@@ -233,6 +235,7 @@ export function reclaimLocalLease(
     remote: null,
     handoff_head_sha: null,
     handoff_fingerprint: null,
+    ...(input.filesRestored === true && input.leaseId !== undefined ? { returned_lease_id: input.leaseId } : {}),
     updated_at: input.nowIso,
   };
 }
@@ -276,7 +279,7 @@ export function acceptRemoteLease(
 
 export function releaseRemoteLease(
   current: SessionLeaseRecord | undefined,
-  input: { readonly sessionId: SessionId; readonly leaseId: LeaseId; readonly nowIso: string },
+  input: { readonly sessionId: SessionId; readonly leaseId: LeaseId; readonly fingerprint?: string; readonly nowIso: string },
 ): SessionLeaseRecord {
   return {
     session_id: input.sessionId,
@@ -288,7 +291,7 @@ export function releaseRemoteLease(
     from_host: current?.from_host ?? null,
     remote: null,
     handoff_head_sha: null,
-    handoff_fingerprint: null,
+    handoff_fingerprint: input.fingerprint ?? null,
     updated_at: input.nowIso,
   };
 }

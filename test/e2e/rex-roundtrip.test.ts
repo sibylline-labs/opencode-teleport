@@ -172,5 +172,14 @@ describe("teleport over real Rex and opencode servers", () => {
     expect(await lease()).toBe("local_active");
     await expectNothingLeftBehind();
     expect(pushed.stdout + pulled.stdout).not.toContain(discoverLocalOpenCodeServer(far.env)!.password!);
+
+    // The pulled files are still uncommitted over there, which must not stop the next push. A later edit must.
+    expect((await run(near, pushTo("devbox"))).stderr).toBe("");
+    expect((await run(near, teleport("pull", "--session", sid))).stderr).toBe("");
+    writeFileSync(join(far.repo, "app.ts"), "export const later = true;\n");
+    const refused = await run(near, pushTo("devbox"));
+    expect(refused.code).toBe(5);
+    expect(refused.stderr).toContain("uncommitted change(s) that a push would delete");
+    expect(readFileSync(join(far.repo, "app.ts"), "utf8")).toBe("export const later = true;\n");
   }, 60_000);
 });

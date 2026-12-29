@@ -22,7 +22,7 @@ import {
   type SessionId,
   type TeleportLimits,
 } from "../core/index";
-import { captureWorkspace, inspectRepo, mutateSessionLease } from "../git/index";
+import { captureWorkspace, inspectRepo, mutateSessionLease, returnedLeaseIds } from "../git/index";
 import { OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
 import { createTransport, type RemoteTarget, type TeleportTransport, type TransportKind } from "../transport/index";
 import type { TeleportProgressCallback } from "./progress";
@@ -93,7 +93,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
   try {
     const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
     const transport = options.transport ?? createTransport(options.remote);
-    await transport.assertReady?.(options.force !== undefined ? { force: options.force } : {});
+    await transport.assertReady?.({ force: options.force === true, returned: returnedLeaseIds(localInfo.gitDir) });
 
     // Step 2: Hold bus events for the cloud session, so none reaches the local copy after its export
     if (bus !== undefined) busState = await bus.pause(sessionId);

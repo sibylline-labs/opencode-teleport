@@ -23,3 +23,18 @@ export const REX_HOSTS_METHOD = {
     additionalProperties: false,
   },
 } as const;
+
+/** What a push to a Rex host reads about the directory it is about to reset. Older plugins omit `fingerprint`. */
+export const STATUS_OUTPUT = {
+  type: "object",
+  properties: {
+    directory: { type: "string" },
+    branch: { type: "string" },
+    head_sha: { type: "string" },
+    dirty_count: { type: "number" },
+    fingerprint: { type: "string" },
+    leases: { type: "object" },
+  },
+  required: ["directory", "branch", "head_sha", "dirty_count", "leases"],
+  additionalProperties: false,
+} as const;

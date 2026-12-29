@@ -11,6 +11,7 @@ export {
   leaseFilePath,
   mutateSessionLease,
   readLeaseStore,
+  returnedLeaseIds,
   readSessionLease,
 } from "./lease-store";
 export {

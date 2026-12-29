@@ -20,6 +20,8 @@ export async function startFakeOpencode(options: {
   readonly active?: readonly string[];
   /** Held before a request is answered, so a test can act while it is in flight. */
   readonly before?: (path: string) => Promise<void>;
+  /** Answers `status` as a plugin from before it reported a workspace fingerprint. */
+  readonly olderPlugin?: boolean;
   /** Receives what the plugin emits to its TUI. */
   readonly onEvent?: (name: string, data: unknown) => void;
 }): Promise<FakeOpencode> {
@@ -75,6 +77,7 @@ export async function startFakeOpencode(options: {
         const { input } = (await req.json()) as { input: unknown };
         const fail = (_tag: string, message: string, data: unknown): unknown => ({ rpcError: { message, data } });
         const output = (await rpc[call[1]!]!(input, { error: fail })) as Record<string, unknown>;
+        if (options.olderPlugin === true) delete output["fingerprint"];
         return "rpcError" in output
           ? Response.json(output["rpcError"], { status: 422 })
           : Response.json({ output });

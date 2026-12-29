@@ -60,6 +60,7 @@ export type {
   PullBundleOptions,
   PushBundleOptions,
   PushBundleResult,
+  PushReadiness,
   RemoteStatusResult,
   RemoteTarget,
   TeleportTransport,

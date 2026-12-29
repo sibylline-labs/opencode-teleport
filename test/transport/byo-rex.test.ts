@@ -40,6 +40,7 @@ interface Scenario {
   readonly forward?: "relays" | "exits";
   readonly active?: readonly string[];
   readonly beforeRemote?: (path: string) => Promise<void>;
+  readonly olderPlugin?: boolean;
 }
 
 async function start(scenario: Scenario = {}): Promise<{ readonly here: FakeOpencode; readonly there: FakeOpencode }> {
@@ -52,6 +53,7 @@ async function start(scenario: Scenario = {}): Promise<{ readonly here: FakeOpen
     directory: remote,
     password: REMOTE_PASSWORD,
     ...(scenario.beforeRemote !== undefined ? { before: scenario.beforeRemote } : {}),
+    ...(scenario.olderPlugin !== undefined ? { olderPlugin: scenario.olderPlugin } : {}),
   });
   servers.push(here, there);
   here.sessions.set(SID, { info: { id: SID, title: "over rex" }, messages: [] } as SessionExportPayload);
@@ -187,6 +189,36 @@ describe("teleport over a Rex host", () => {
     expect(second.code).toBe(5);
     expect(second.stderr).toContain(`Session ${SID} is already working in`);
     expect(there.sessions.has(OTHER)).toBe(false);
+  }, 30_000);
+
+  // admits: integration: the pulled files stay uncommitted on the host, so the check must tell them from work that exists nowhere else, on every push and not only the first
+  test.each([
+    ["accepts what the last pull brought back", {}, [], null, null],
+    ["refuses an edit made after the pull", {}, [], "export const later = true;\n", "has 1 uncommitted change(s)"],
+    ["refuses files a transcript-only pull left behind", {}, ["--clean", "--force"], null, "has 1 uncommitted change(s)"],
+    ["refuses when the plugin there cannot say", { olderPlugin: true }, [], null, "Update the plugin there"],
+  ] as const)("push, pull, push again: %s", async (_name, scenario, pullFlags, edit, refusal) => {
+    const { here } = await start(scenario);
+    writeFileSync(join(local, "app.ts"), "export const version = 2;\n");
+    expect((await finish(spawnTeleport(here, pushArgs()))).stderr).toBe("");
+    writeFileSync(join(remote, "app.ts"), "export const version = 3;\n");
+    expect((await finish(spawnTeleport(here, ["pull", "--session", SID, ...pullFlags]))).stderr).toBe("");
+    if (edit !== null) writeFileSync(join(remote, "app.ts"), edit);
+    const before = readFileSync(join(remote, "app.ts"), "utf8");
+    here.requests.length = 0;
+
+    const again = await finish(spawnTeleport(here, pushArgs()));
+    if (refusal === null) {
+      expect(again.stderr).toBe("");
+      expect(await leaseState()).toBe("handed_off");
+      return;
+    }
+    expect(again.code).toBe(5);
+    expect(again.stderr).toContain(refusal);
+    expect(again.stderr).toContain("--force");
+    expect(readFileSync(join(remote, "app.ts"), "utf8")).toBe(before);
+    expect(interrupted(here)).toBe(false);
+    expect(await leaseState()).toBe("local_active");
   }, 30_000);
 
   // admits: boundary-io: an opencode server started from a Rex pane inherits REX_BIN_DIR but not a PATH with rex on it

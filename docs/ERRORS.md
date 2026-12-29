@@ -59,7 +59,7 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `workspace_diverged`
 - **Exit code**: `5`
-- **Cause**: Local working tree changed after the session was handed off, so pulling would overwrite unrecorded local edits. For a push to a Rex host: the directory there has uncommitted changes that the push would delete.
+- **Cause**: Local working tree changed after the session was handed off, so pulling would overwrite unrecorded local edits. For a push to a Rex host: the directory there has uncommitted changes that the push would delete and that your last pull did not restore on this machine.
 - **Fix**: Commit, stash, or discard the edits first, or pass `--force` to replace them. On a push, do that on the Rex host.
 
 ## `git_error`

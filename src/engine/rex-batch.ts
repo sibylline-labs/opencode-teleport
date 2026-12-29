@@ -1,7 +1,7 @@
 import { isTeleportError, type SessionId, type TeleportError } from "../core/index";
 import { execGit } from "../git/index";
 import type { OpenCodeServerClient } from "../opencode/index";
-import { createTransport, type RemoteTarget, type TeleportTransport } from "../transport/index";
+import { createTransport, type PushReadiness, type RemoteTarget, type TeleportTransport } from "../transport/index";
 
 export interface RexBatchTarget {
   readonly host: string;
@@ -26,10 +26,10 @@ export function wasStopped(err: unknown): err is TeleportError {
  * Checks the host once for the whole batch. Each push resets the shared remote directory, so a session that resumed
  * before the last push would lose its edits: they all wait for `resume`.
  */
-export async function openRexBatch(target: RexBatchTarget, options: { readonly force?: boolean }): Promise<RexBatch> {
+export async function openRexBatch(target: RexBatchTarget, readiness: PushReadiness): Promise<RexBatch> {
   const remote: RemoteTarget = { url: "", directory: target.directory, transport: "rex", rexHost: target.host };
   const rex = createTransport(remote);
-  await rex.assertReady?.(options);
+  await rex.assertReady?.(readiness);
   const waiting: Array<{ readonly sessionId: SessionId; readonly send: () => Promise<void> }> = [];
   return {
     remote,

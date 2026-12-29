@@ -96,7 +96,7 @@ The remote machine needs a running `opencode serve --service` that loads this pl
 
 Ctrl-C closes the tunnel and exits with status 130. An interrupted push gives the session back to this machine; if the remote had already accepted it, the next push needs `--force`. An interrupted pull can simply be run again.
 
-A push resets the directory on the host to the workspace you send. It is refused, before your local session is interrupted, when another teleported session is working there or the directory has uncommitted changes that no teleport left. `--force` overrides both.
+A push resets the directory on the host to the workspace you send. It is refused, before your local session is interrupted, when another teleported session is working there, or when the directory has uncommitted changes other than exactly the ones your last pull restored on this machine. `--force` overrides both. To recognise pulled-back files, the plugin on the host must be this version or newer; with an older one, the push is refused whenever there are uncommitted changes.
 
 `teleport offload --to devbox --remote-dir <path>` moves the active sessions of this worktree together (`--to` is short for `--rex-host`). They share the one directory on the host, as they share it here, and resume once all of them have arrived. Pull the first one back normally. If its files changed on the host, the others are refused as diverged: their files are already back, so fetch their transcripts with `teleport pull --clean --force --session <id>`.
 

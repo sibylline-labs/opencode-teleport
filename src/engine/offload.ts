@@ -8,7 +8,7 @@ import {
   type SessionId,
   type TeleportLimits,
 } from "../core/index";
-import { inspectRepo, readLeaseStore } from "../git/index";
+import { inspectRepo, readLeaseStore, returnedLeaseIds } from "../git/index";
 import { buildAttachCommand, OpenCodeServerClient, type OpenCodeServerConfig } from "../opencode/index";
 import {
   CloudTransport,
@@ -129,7 +129,10 @@ export async function teleportOffload(options: {
       : new Map<SessionId, string>();
   const rex =
     options.rex !== undefined && elsewhere.size < sessionIds.length
-      ? await openRexBatch(options.rex, options.force !== undefined ? { force: options.force } : {})
+      ? await openRexBatch(options.rex, {
+          force: options.force === true,
+          returned: returnedLeaseIds((await inspectRepo(options.localDir)).gitDir),
+        })
       : undefined;
   const stopped = (err: TeleportError): TeleportError => {
     if (succeeded.length === 0) return err;
