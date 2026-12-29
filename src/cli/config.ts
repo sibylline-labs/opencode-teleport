@@ -11,12 +11,13 @@ interface FileConfig {
   readonly remoteDir?: string;
   readonly cloudUrl?: string;
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly transport?: TransportKind;
   readonly maxUntrackedBytes?: number;
 }
 
 function isTransportKind(value: string | undefined): value is TransportKind {
-  return value === "local" || value === "rpc" || value === "ssh" || value === "cloud";
+  return value === "local" || value === "rpc" || value === "ssh" || value === "rex" || value === "cloud";
 }
 
 function readRepoConfig(localDir: string): FileConfig {
@@ -37,6 +38,7 @@ function readRepoConfig(localDir: string): FileConfig {
   const remoteDir = typeof obj["remoteDir"] === "string" ? obj["remoteDir"] : undefined;
   const cloudUrl = typeof obj["cloudUrl"] === "string" ? obj["cloudUrl"] : undefined;
   const sshHost = typeof obj["sshHost"] === "string" ? obj["sshHost"] : undefined;
+  const rexHost = typeof obj["rexHost"] === "string" ? obj["rexHost"] : undefined;
   const t = typeof obj["transport"] === "string" ? obj["transport"] : undefined;
   const transport = isTransportKind(t) ? t : undefined;
   const maxUntrackedBytes = typeof obj["maxUntrackedBytes"] === "number" ? obj["maxUntrackedBytes"] : undefined;
@@ -46,6 +48,7 @@ function readRepoConfig(localDir: string): FileConfig {
     ...(remoteDir !== undefined ? { remoteDir } : {}),
     ...(cloudUrl !== undefined ? { cloudUrl } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
+    ...(rexHost !== undefined ? { rexHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
     ...(maxUntrackedBytes !== undefined ? { maxUntrackedBytes } : {}),
   };
@@ -102,6 +105,13 @@ export function resolveRemoteTarget(
   const url = args.remoteUrl ?? env["TELEPORT_REMOTE_URL"] ?? fileCfg.remoteUrl;
   const directory = args.remoteDir ?? env["TELEPORT_REMOTE_DIR"] ?? fileCfg.remoteDir;
   const sshHost = args.sshHost ?? env["TELEPORT_SSH"] ?? fileCfg.sshHost;
+  if (args.rexHost !== undefined && args.transport !== undefined && args.transport !== "rex") {
+    throw new TeleportError("invalid_arguments", `--rex-host cannot be combined with --transport ${args.transport}.`);
+  }
+  // The default host is only for a push that names no other target: a pull goes back to the host in its lease.
+  const otherTarget = args.remoteUrl !== undefined || args.sshHost !== undefined;
+  const defaultRexHost = required && !otherTarget ? (nonEmpty(env["TELEPORT_REX_HOST"]) ?? fileCfg.rexHost) : undefined;
+  const rexHost = args.rexHost ?? defaultRexHost;
   const password = args.remotePassword ?? env["TELEPORT_REMOTE_PASSWORD"];
   const envTransport = env["TELEPORT_TRANSPORT"];
   const parsedEnvTransport = isTransportKind(envTransport) ? envTransport : undefined;
@@ -110,13 +120,13 @@ export function resolveRemoteTarget(
     args.remoteUrl !== undefined ||
     args.remoteDir !== undefined ||
     args.sshHost !== undefined ||
+    args.rexHost !== undefined ||
     (args.transport !== undefined && args.transport !== "cloud") ||
     (url !== undefined && directory !== undefined);
 
   const cloudRequested =
     args.transport === "cloud" ||
-    parsedEnvTransport === "cloud" ||
-    fileCfg.transport === "cloud" ||
+    (args.rexHost === undefined && (parsedEnvTransport === "cloud" || fileCfg.transport === "cloud")) ||
     args.runId !== undefined ||
     args.cloudUrl !== undefined ||
     (args.invokedAs === "cloud" && !hasExplicitByo);
@@ -134,13 +144,21 @@ export function resolveRemoteTarget(
   }
 
   const transport: TransportKind | undefined =
-    args.transport ?? parsedEnvTransport ?? fileCfg.transport ?? (sshHost !== undefined ? "ssh" : undefined);
+    args.transport ??
+    (args.rexHost !== undefined ? "rex" : undefined) ??
+    parsedEnvTransport ??
+    fileCfg.transport ??
+    (rexHost !== undefined ? "rex" : sshHost !== undefined ? "ssh" : undefined);
 
-  if (required && (url === undefined || directory === undefined)) {
+  if (required && transport !== "rex" && (url === undefined || directory === undefined)) {
     throw new TeleportError(
       "config_missing",
-      "Remote target requires --remote <url> and --remote-dir <path> (or use 'teleport cloud' / --transport cloud for Sibylline Cloud).",
+      "Remote target requires --remote <url> and --remote-dir <path> (or --rex-host <label>, or --transport cloud for Sibylline Cloud).",
     );
+  }
+
+  if (required && transport === "rex" && directory === undefined) {
+    throw new TeleportError("config_missing", "A push over Rex requires --remote-dir <path>, the repository on that host.");
   }
 
   return {
@@ -148,6 +166,7 @@ export function resolveRemoteTarget(
     ...(directory !== undefined ? { directory } : {}),
     ...(password !== undefined && password.length > 0 ? { password } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
+    ...(rexHost !== undefined && transport === "rex" ? { rexHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
   };
 }

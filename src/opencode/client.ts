@@ -269,7 +269,8 @@ export class OpenCodeServerClient {
     directory: string,
   ): Promise<unknown> {
     const res = await this.request("POST", `/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`, {
-      query: { directory },
+      // Plugin RPC ignores a plain `directory` and runs in the server's own directory, which is $HOME for a service.
+      query: { "location[directory]": directory },
       body: { input },
     });
     const raw: unknown = await res.json().catch(() => null);

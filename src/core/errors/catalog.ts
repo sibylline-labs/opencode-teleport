@@ -25,6 +25,8 @@ export const TELEPORT_ERROR_CATALOG = {
   auth_required: { exitCode: 2, summary: "Cloud authentication required" },
   auth_failed: { exitCode: 8, summary: "Cloud authorization failed" },
   entitlement_required: { exitCode: 4, summary: "Cloud entitlement required or lapsed" },
+  interrupted: { exitCode: 130, summary: "Interrupted by SIGINT" },
+  terminated: { exitCode: 143, summary: "Terminated by SIGTERM" },
   cloud_run_failed: { exitCode: 8, summary: "Cloud teleport run or export failed" },
 } as const satisfies Record<string, TeleportErrorMeta>;
 

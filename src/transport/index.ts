@@ -1,5 +1,6 @@
 import { ByoLocalTransport } from "./byo-local";
 import { ByoRpcTransport } from "./byo-rpc";
+import { ByoRexTransport } from "./byo-rex";
 import { ByoSshTransport } from "./byo-ssh";
 import { CloudTransport } from "./cloud-transport";
 import type { RemoteTarget, TeleportTransport } from "./types";
@@ -12,6 +13,8 @@ export function createTransport(target: RemoteTarget): TeleportTransport {
       return new ByoRpcTransport(target);
     case "ssh":
       return new ByoSshTransport(target);
+    case "rex":
+      return new ByoRexTransport(target);
     case "cloud":
       return CloudTransport.fromTarget(target);
   }
@@ -24,6 +27,8 @@ export {
   TELEPORT_RPC_ID,
   type ByoRpcTransportOptions,
 } from "./byo-rpc";
+export { ByoRexTransport, rexAttachCommand, rexHostUrl } from "./byo-rex";
+export { withRexServer, type RexServer } from "./rex-tunnel";
 export { ByoSshTransport } from "./byo-ssh";
 export {
   DEVICE_CODE_GRANT_TYPE,

@@ -1,0 +1,7 @@
+#!/usr/bin/env bun
+// Stands in for the `opencode` client in attach tests: asks the server it was given one question and reports the answer.
+const args = process.argv.slice(2);
+const url = args[args.indexOf("--server") + 1];
+const auth = `Basic ${Buffer.from(`opencode:${process.env["OPENCODE_SERVER_PASSWORD"]}`).toString("base64")}`;
+const res = await fetch(`${url}/api/session/active`, { headers: { authorization: auth } });
+process.stdout.write(JSON.stringify({ args, status: res.status }));

@@ -84,8 +84,8 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `transport_error`
 - **Exit code**: `8`
-- **Cause**: Remote transport (`byo-rpc`, `byo-ssh`, or `byo-local`) failed to reach or execute on the remote host.
-- **Fix**: Verify remote URL/SSH connectivity, that `--remote-dir` exists, and (for `rpc`) that `@sibylline-labs/opencode-teleport` is loaded on the remote `opencode serve`.
+- **Cause**: Remote transport (`byo-rpc`, `byo-rex`, `byo-ssh`, or `byo-local`) failed to reach or execute on the remote host.
+- **Fix**: Verify remote URL/SSH connectivity, that `--remote-dir` exists, and (for `rpc`) that `@sibylline-labs/opencode-teleport` is loaded on the remote `opencode serve`. For `rex`, run `rex hosts check <label>` and check that `opencode serve --service` is running on that host.
 
 ## `auth_origin_mismatch`
 - **Exit code**: `8`
@@ -111,3 +111,13 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 - **Exit code**: `8`
 - **Cause**: A cloud teleport run failed, was cancelled, timed out while waiting for readiness, could not be found (`404 run_not_found`), was no longer active (`409 run_not_active`), or failed workspace capture (`409 export_failed`).
 - **Fix**: Inspect the run status in the Sibylline portal; on `export_failed`, the cloud run remains active and you can retry `teleport pull <run_id>`.
+
+## `interrupted`
+- **Exit code**: `130`
+- **Cause**: Ctrl-C (SIGINT) while a Rex tunnel was open. The tunnel was closed and the local lease went back to what it was before the command.
+- **Fix**: Run the command again. If a push reports `lease_conflict`, the remote had already accepted the session: pass `--force`.
+
+## `terminated`
+- **Exit code**: `143`
+- **Cause**: SIGTERM while a Rex tunnel was open. The tunnel was closed and the local lease went back to what it was before the command.
+- **Fix**: As for `interrupted`.

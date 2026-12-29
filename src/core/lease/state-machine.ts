@@ -14,8 +14,9 @@ export type WorkspaceMode = "full" | "clean";
 export interface LeaseRemoteRef {
   readonly url: string;
   readonly directory: string;
-  readonly transport: "local" | "rpc" | "ssh" | "cloud";
+  readonly transport: "local" | "rpc" | "ssh" | "rex" | "cloud";
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly runId?: RunId;
   readonly cloudApiUrl?: string;
 }

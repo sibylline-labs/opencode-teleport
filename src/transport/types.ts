@@ -8,7 +8,7 @@ import type {
   TeleportLimits,
 } from "../core/index";
 
-export type TransportKind = "local" | "rpc" | "ssh" | "cloud";
+export type TransportKind = "local" | "rpc" | "ssh" | "rex" | "cloud";
 
 export interface RemoteTarget {
   readonly url: string;
@@ -17,6 +17,7 @@ export interface RemoteTarget {
   readonly username?: string;
   readonly transport: TransportKind;
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly runId?: RunId;
   readonly cloudApiUrl?: string;
   readonly cloudToken?: string;
@@ -63,4 +64,6 @@ export interface TeleportTransport {
   pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult>;
   pullBundle(sessionId: SessionId, options?: PullBundleOptions): Promise<TeleportBundleV1>;
   remoteStatus(): Promise<RemoteStatusResult>;
+  /** Present when the pushed `remoteUrl` is not reachable by itself, so a prompt has to go through the transport. */
+  sendPrompt?(sessionId: SessionId, text: string, directory?: string): Promise<void>;
 }
