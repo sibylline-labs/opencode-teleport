@@ -42,8 +42,8 @@ FLAGS
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --device <name>                     Device label shown during 'teleport login'
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --rex-host <label>                  Rex host label for zero-config tunnel (auto-selects rex transport)
-  --transport <cloud|local|rex|rpc|ssh>   Explicit transport adapter
+  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push/pull on clean origin branch (skip dirty files)
   --bg, --detach, --no-attach         Skip auto-attach after push/cloud
@@ -127,7 +127,8 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --clean, --session-only             Import transcript only without modifying local working tree
   --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
   --force                             Override single-writer lease or divergence guard
@@ -149,7 +150,8 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push on clean origin branch
   --bg, --detach, --no-attach         Skip auto-attach when pushing to cloud
@@ -175,7 +177,8 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --clean, --session-only             Import transcript only without touching local git worktree
   --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
   --force                             Override single-writer lease or divergence guard
@@ -194,6 +197,7 @@ FLAGS
   --remote <url>                      Remote opencode serve URL (or TELEPORT_REMOTE_URL)
   --remote-password <pw>              Remote server password (or TELEPORT_REMOTE_PASSWORD)
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
+  --rex-host <label>                  Rex host to attach through (default: the one in the session's lease)
   --dir, -d <path>                    Local repository directory (default: cwd)
   --dry-run                           Print attach command without executing
   --json                              Emit machine-readable JSON output

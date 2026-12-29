@@ -132,6 +132,33 @@ describe("CLI argument parsing, alias normalization, and fail-closed config", ()
     expect(remote.password).toBeUndefined();
   });
 
+  // admits: algorithmic: a default host that outranks a flag, or a file setting that outranks --rex-host, sends the session to a machine the user did not name
+  test("--rex-host beats configured transports, and TELEPORT_REX_HOST only fills in for a push that names no target", () => {
+    const resolve = (argv: string[], env: Record<string, string>, required = true) =>
+      resolveRemoteTarget(parseCliArgs(argv), process.cwd(), env, required);
+    const dir = ["--remote-dir", "/repo"];
+    const env = { TELEPORT_REX_HOST: "fallback" };
+
+    expect(resolve(["push", "--rex-host", "devbox", ...dir], { TELEPORT_TRANSPORT: "cloud" })).toEqual({
+      directory: "/repo",
+      rexHost: "devbox",
+      transport: "rex",
+    });
+    expect(resolve(["push", ...dir], env).rexHost).toBe("fallback");
+    expect(resolve(["push", "--ssh", "me@box", "--remote", "http://box:1", ...dir], env).transport).toBe("ssh");
+    expect(resolve(["pull"], env, false)).toEqual({});
+
+    const refusal = (argv: string[]): unknown => {
+      try {
+        return resolve(argv, {});
+      } catch (err) {
+        return isTeleportError(err) ? err.code : err;
+      }
+    };
+    expect(refusal(["push", "--rex-host", "devbox"])).toBe("config_missing");
+    expect(refusal(["push", "--rex-host", "devbox", "--transport", "rpc", ...dir])).toBe("invalid_arguments");
+  });
+
   // admits: algorithmic: verifies <subcommand> --help and help <subcommand> render subcommand-specific usage while preserving global teleport --help
   test("renders subcommand-specific help for <subcommand> --help while keeping global help intact", async () => {
     const runHelp = async (argv: readonly string[]) => {

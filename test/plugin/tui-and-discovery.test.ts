@@ -430,6 +430,7 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
     expect(rexArgs).not.toContain("--env");
     expect(rexArgs.join(" ")).not.toContain("OPENCODE_PASSWORD");
     expect(buildSelfAttachCommand({ sessionId: "ses_0123456789abcdef", runId: "01M9A000000000000000000003" }, { PATH: "" })).toContain("--run");
+    expect(buildSelfAttachCommand({ sessionId: "ses_0123456789abcdef", remoteUrl: "rex://devbox" }, { PATH: "" })).not.toContain("--remote");
 
     // Mount native TUI plugin with a fake Plugin.Context and verify slash command + progress + secret->clean recovery
     const toasts: Array<{ title?: string; message: string; variant?: string }> = [];

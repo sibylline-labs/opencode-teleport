@@ -44,14 +44,7 @@ export function resolvePullTarget(
         "Rex pull requires --rex-host <label> (or push with --rex-host first to store it in the lease).",
       );
     }
-    const directory = explicit?.directory ?? leaseRemote?.directory ?? "";
-    return {
-      url: "",
-      directory,
-      transport: "rex",
-      rexHost,
-      ...(explicit?.password !== undefined ? { password: explicit.password } : {}),
-    };
+    return { url: "", directory: explicit?.directory ?? leaseRemote?.directory ?? "", transport: "rex", rexHost };
   }
 
   const url = explicit?.url ?? leaseRemote?.url;

@@ -57,6 +57,11 @@ src/
     byo-local.ts              # Local/shared-FS + remote opencode serve transport
     byo-rpc.ts                # HTTP/HTTPS/Tailscale OpenCode V2 Plugin RPC transport
     byo-ssh.ts                # SSH + remote opencode serve transport
+    byo-rex.ts                # byo-rpc over a Rex tunnel, one tunnel per call
+    rex-cli.ts                # Argv-only `rex` runner and error text
+    rex-hosts.ts              # Host label lookup and reachability check
+    rex-service.ts            # Remote service.json copy and validation
+    rex-tunnel.ts             # Rex session + forward lifecycle, readiness, SIGINT/SIGTERM
     cloud-credentials.ts      # Host-bound 0600 credential store & Bearer header builder
     cloud-auth.ts             # RFC-8628 device authorization flow (/v1/device/*)
     cloud-protocol.ts         # Cloud error mapping, github.com remote guard, reply parsers
@@ -88,6 +93,7 @@ src/
   cli/                        # Plane 7: Standalone teleport CLI
     index.ts
     args.ts                   # Subcommand & flag parser
+    attach.ts                 # Attach directly or through a Rex tunnel
     config.ts                 # Target/env/config resolver
     cloud-commands.ts         # login / logout / whoami CLI handlers
     help.ts                   # CLI version, global help, and per-subcommand help text

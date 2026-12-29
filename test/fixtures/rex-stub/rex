@@ -1,0 +1,70 @@
+#!/usr/bin/env bun
+// Stands in for the `rex` CLI in tests. Output shapes and exit codes were copied from Rex 1.0.1.
+// REX_STUB_DIR holds scenario.json (what to pretend) and collects calls.log, sessions/ and forward.pid.
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { join } from "node:path";
+
+const dir = process.env["REX_STUB_DIR"];
+const argv = process.argv.slice(2);
+appendFileSync(join(dir, "calls.log"), `${JSON.stringify(argv)}\n`);
+const scenario = JSON.parse(readFileSync(join(dir, "scenario.json"), "utf8"));
+const sessions = join(dir, "sessions");
+mkdirSync(sessions, { recursive: true });
+
+function fail(message, code) {
+  process.stderr.write(`Error: ${message}\n`);
+  process.exit(code);
+}
+function print(value) {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+  process.exit(0);
+}
+function needSession(args) {
+  const name = args[args.indexOf("-s") + 1];
+  if (!args.includes("-s")) fail("the server has no session to hold the copy's block; create one with rex new", 3);
+  if (!existsSync(join(sessions, name))) fail(`session target "${name}" not found`, 3);
+}
+
+const args = [...argv];
+if (args[0] === "-S") {
+  const server = args.splice(0, 2)[1];
+  if (server !== scenario.label) fail(`host "${server}" could not be reached`, 4);
+}
+const [verb, ...rest] = args;
+
+if (verb === "hosts" && rest[0] === "list") {
+  print({ home: { label: "", endpoint: "unix:///home.sock" }, hosts: [{ host: { label: scenario.label, endpoints: ["http://box"] }, from: "home", held: false }], warnings: [] });
+}
+if (verb === "hosts" && rest[0] === "check") {
+  if (rest[1] !== scenario.label) fail(`no host has that label: "${rest[1]}"`, 1);
+  print({ hosts: [{ label: scenario.label, endpoint: "http://box", ...scenario.check }] });
+}
+if (verb === "new") {
+  writeFileSync(join(sessions, rest[0]), "");
+  process.stdout.write("session:stub\n");
+  process.exit(0);
+}
+if (verb === "kill") {
+  rmSync(join(sessions, rest[0]));
+  process.exit(0);
+}
+if (verb === "cp") {
+  needSession(rest);
+  if (rest.at(-2) !== ":~/.local/state/opencode/service.json") fail("not found", 1);
+  copyFileSync(join(dir, "service.json"), rest.at(-1));
+  process.exit(0);
+}
+if (verb === "forward" && rest[0] === "new") {
+  needSession(rest);
+  if (scenario.forward === "exits") fail("listening for -L: bind: address already in use", 1);
+  const [host, port, targetHost, targetPort] = rest[rest.indexOf("-L") + 1].split(":");
+  createServer((near) => {
+    const far = connect(Number(targetPort), targetHost);
+    near.on("error", () => far.destroy());
+    far.on("error", () => near.destroy());
+    near.pipe(far).pipe(near);
+  }).listen(Number(port), host, () => writeFileSync(join(dir, "forward.pid"), String(process.pid)));
+} else {
+  fail(`unknown command "${args.join(" ")}"`, 2);
+}

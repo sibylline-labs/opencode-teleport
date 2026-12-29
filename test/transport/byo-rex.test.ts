@@ -1,421 +1,227 @@
-// admits: boundary-io: pins rex hosts list JSON parsing (flat and nested formats), directory validation, tunnel HTTP-polling readiness, SIGINT/SIGTERM cleanup, label validation, service.json discovery, and push/pull delegation to ByoRpcTransport via stub doubles
-import { describe, expect, test } from "bun:test";
-import {
-  generateLeaseId,
-  isTeleportError,
-  parseCommitSha,
-  parseSessionId,
-  TELEPORT_BUNDLE_VERSION,
-  type TeleportBundleV1,
-} from "../../src/core/index";
-import { ByoRpcTransport } from "../../src/transport/byo-rpc";
-import { ByoRexTransport, parseRexHostsList } from "../../src/transport/index";
-import { OpenCodeServerClient } from "../../src/opencode/index";
+// admits: integration: drives the real `teleport` CLI as a child process against a stub `rex` on PATH, so the argv, JSON shapes, exit codes and signals between them are exercised rather than injected
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { execGit, inspectRepo, readSessionLease } from "../../src/git/index";
+import { parseSessionId, type SessionExportPayload } from "../../src/core/index";
+import { startFakeOpencode, type FakeOpencode } from "../fixtures/fake-opencode";
 
+const REPO_ROOT = resolve(import.meta.dir, "../..");
+const STUB_BIN = join(REPO_ROOT, "test/fixtures/rex-stub");
 const SID = parseSessionId("ses_0123456789abcdef");
-const SHA = parseCommitSha("a".repeat(40));
+const REMOTE_PASSWORD = "remote-service-password";
 
-function makeBundle(): TeleportBundleV1 {
-  return {
-    version: TELEPORT_BUNDLE_VERSION,
-    repo: { remote_url: null, branch: "main", base_sha: SHA, head_sha: SHA },
-    git_bundle: null,
-    worktree_patch: "",
-    staged_patch: "",
-    unstaged_patch: "",
-    untracked_archive: null,
-    session: { info: { id: SID, title: "rex test" }, messages: [] },
-    lease: { lease_id: generateLeaseId(), from_host: "local", issued_at: "2026-12-29T00:00:00.000Z" },
-  };
+let root: string;
+let stub: string;
+let local: string;
+let remote: string;
+let servers: FakeOpencode[];
+
+beforeEach(async () => {
+  root = mkdtempSync(join(realpathSync(tmpdir()), "tpt-rex-"));
+  stub = join(root, "stub");
+  local = join(root, "local");
+  remote = join(root, "remote");
+  servers = [];
+  for (const dir of [stub, join(root, "home"), join(root, "tmp")]) mkdirSync(dir);
+  const origin = join(root, "origin.git");
+  await execGit(["init", "--bare", "-b", "main", origin], { cwd: root });
+  await execGit(["clone", origin, local], { cwd: root });
+  writeFileSync(join(local, "app.ts"), "export const version = 1;\n");
+  const identity = ["-c", "user.email=dev@example.com", "-c", "user.name=Dev"];
+  await execGit(["add", "."], { cwd: local });
+  await execGit([...identity, "commit", "-m", "initial commit"], { cwd: local });
+  await execGit(["push", "-u", "origin", "main"], { cwd: local });
+  await execGit(["clone", origin, remote], { cwd: root });
+});
+
+afterEach(async () => {
+  await Promise.all(servers.map((s) => s.stop()));
+  rmSync(root, { recursive: true, force: true });
+});
+
+interface Scenario {
+  readonly check?: { readonly status: string; readonly detail?: string };
+  readonly forward?: "relays" | "exits";
+  readonly active?: boolean;
+  readonly beforeRemote?: (path: string) => Promise<void>;
 }
 
-function makeRpcFetch(sessionId = SID, headSha = SHA): typeof fetch {
-  return (async (input: string | URL | Request): Promise<Response> => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
-    if (url.pathname === "/api/rpc/opencode-teleport/receive") {
-      return Response.json({
-        output: { session_id: sessionId, directory: "/remote/repo", head_sha: headSha, lease_id: "tpt_0123456789abcdef" },
-      });
-    }
-    if (url.pathname === "/api/experimental/session/import") {
-      return Response.json({ data: { id: sessionId } });
-    }
-    return new Response("not found", { status: 404 });
-  }) as unknown as typeof fetch;
+async function start(scenario: Scenario = {}): Promise<{ readonly here: FakeOpencode; readonly there: FakeOpencode }> {
+  const here = await startFakeOpencode({
+    directory: local,
+    password: "local-password",
+    ...(scenario.active === true ? { active: [SID] } : {}),
+  });
+  const there = await startFakeOpencode({
+    directory: remote,
+    password: REMOTE_PASSWORD,
+    ...(scenario.beforeRemote !== undefined ? { before: scenario.beforeRemote } : {}),
+  });
+  servers.push(here, there);
+  here.sessions.set(SID, { info: { id: SID, title: "over rex" }, messages: [] } as SessionExportPayload);
+  const { check = { status: "reachable" }, forward = "relays" } = scenario;
+  writeFileSync(join(stub, "scenario.json"), JSON.stringify({ label: "devbox", check, forward }));
+  writeFileSync(join(stub, "service.json"), JSON.stringify({ url: there.url, password: REMOTE_PASSWORD, pid: 1 }));
+  return { here, there };
 }
 
-function makeRpcTransportStub(fakeFetch: typeof fetch): (url: string, pw: string | undefined, dir: string) => ByoRpcTransport {
-  return (url, pw, dir) => {
-    const client = new OpenCodeServerClient({ url, ...(pw ? { password: pw } : {}), fetchImpl: fakeFetch });
-    return new ByoRpcTransport({ url, directory: dir, transport: "rpc" }, client);
-  };
+function spawnTeleport(here: FakeOpencode, args: readonly string[], env: Record<string, string> = {}, detached = false) {
+  return Bun.spawn([process.execPath, join(REPO_ROOT, "bin/teleport.ts"), ...args, "--dir", local, "--json"], {
+    cwd: local,
+    detached,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      PATH: `${STUB_BIN}${delimiter}${process.env["PATH"] ?? ""}`,
+      HOME: join(root, "home"),
+      TMPDIR: join(root, "tmp"),
+      REX_STUB_DIR: stub,
+      OPENCODE_SERVER_URL: here.url,
+      OPENCODE_SERVER_PASSWORD: here.password,
+      ...env,
+    },
+  });
 }
 
-// --- parseRexHostsList ---
+async function finish(proc: ReturnType<typeof spawnTeleport>) {
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { stdout, stderr, code };
+}
 
-describe("parseRexHostsList", () => {
-  // admits: boundary-io: JSON parser rejects structural variants that would silently succeed and pass wrong data
-  test("parses canonical hosts list JSON with one remote host (flat format)", () => {
-    const raw = {
-      home: { label: "", endpoint: "unix:///Users/x/rex/server.sock", this_machine: true, reached: true },
-      hosts: [{ label: "m1", endpoint: "tcp://10.100.0.2:2222", reached: true }],
-      warnings: [],
-    };
-    const result = parseRexHostsList(raw);
-    expect(result.home.endpoint).toBe("unix:///Users/x/rex/server.sock");
-    expect(result.hosts).toHaveLength(1);
-    expect(result.hosts[0]!.label).toBe("m1");
-    expect(result.hosts[0]!.reached).toBe(true);
-  });
+const PUSH = ["push", "--session", SID, "--rex-host", "devbox"];
+const pushArgs = (): string[] => [...PUSH, "--remote-dir", remote];
 
-  // admits: boundary-io: real rex 1.0.1 wraps each entry as {"host":{label,...}} — parser must unwrap the nested format
-  test("parses nested rex 1.0.1 format where label is under host key", () => {
-    const raw = {
-      home: { label: "", endpoint: "unix:///Users/x/rex/server.sock" },
-      hosts: [{ host: { label: "m1", endpoint: "tcp://10.100.0.2:2222", reached: true } }],
-      warnings: [],
-    };
-    const result = parseRexHostsList(raw);
-    expect(result.hosts).toHaveLength(1);
-    expect(result.hosts[0]!.label).toBe("m1");
-    expect(result.hosts[0]!.reached).toBe(true);
-  });
+const calls = (): string[][] =>
+  readFileSync(join(stub, "calls.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
 
-  // admits: boundary-io: parser must accept empty hosts (this machine only) without throwing
-  test("parses empty hosts list without throwing", () => {
-    const raw = { home: { label: "", endpoint: "unix:///Users/x/rex/server.sock" }, hosts: [], warnings: [] };
-    const result = parseRexHostsList(raw);
-    expect(result.hosts).toHaveLength(0);
-  });
+async function leaseState(): Promise<string | undefined> {
+  return readSessionLease((await inspectRepo(local)).gitDir, SID)?.state;
+}
 
-  // admits: boundary-io: non-object input (e.g. empty string from failed rex call) must throw not silently succeed
-  test("throws transport_error on non-object input", () => {
-    let err: unknown;
-    try { parseRexHostsList("not-an-object"); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-    if (isTeleportError(err)) expect(err.code).toBe("transport_error");
-  });
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-  // admits: boundary-io: hosts:string must throw so caller gets an actionable error not a silent type coercion
-  test("throws transport_error when hosts is not an array", () => {
-    const raw = { home: { label: "", endpoint: "unix:///Users/x/rex/server.sock" }, hosts: "wrong", warnings: [] };
-    let err: unknown;
-    try { parseRexHostsList(raw); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-  });
+/** Nothing outlives a command: no tunnel process, no Rex session, no copy of the service file. */
+function expectNothingLeftBehind(): void {
+  const pidFile = join(stub, "forward.pid");
+  if (existsSync(pidFile)) expect(isAlive(Number(readFileSync(pidFile, "utf8")))).toBe(false);
+  const sessions = join(stub, "sessions");
+  expect(existsSync(sessions) ? readdirSync(sessions) : []).toEqual([]);
+  expect(readdirSync(join(root, "tmp")).filter((name) => name.startsWith("teleport-rex-"))).toEqual([]);
+}
 
-  // admits: boundary-io: missing label means the caller cannot select a host by name
-  test("throws transport_error when a host entry lacks label", () => {
-    const raw = {
-      home: { label: "", endpoint: "unix:///Users/x/rex/server.sock" },
-      hosts: [{ endpoint: "tcp://10.0.0.1:1234" }],
-      warnings: [],
-    };
-    let err: unknown;
-    try { parseRexHostsList(raw); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-  });
-});
+describe("teleport over a Rex host", () => {
+  // admits: integration: a flag dropped between the CLI and the transport, or a changed rex JSON shape, only shows when the whole chain runs
+  test("push, attach and a pull with no flags work from the lease and leave nothing behind", async () => {
+    const { here, there } = await start({ active: true });
+    writeFileSync(join(local, "app.ts"), "export const version = 2;\n");
 
-// --- ByoRexTransport constructor ---
+    const pushed = await finish(spawnTeleport(here, pushArgs()));
+    expect(pushed.stderr).toBe("");
+    expect(pushed.code).toBe(0);
+    expect(readFileSync(join(remote, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+    expect(there.sessions.has(SID)).toBe(true);
+    expect(there.prompts).toHaveLength(1);
+    const result = JSON.parse(pushed.stdout) as Record<string, unknown>;
+    expect(result["remoteUrl"]).toBe("rex://devbox");
+    expect(result["attachCommand"]).toEqual(["teleport", "attach", "--session", SID]);
+    expect(await leaseState()).toBe("handed_off");
+    expectNothingLeftBehind();
 
-describe("ByoRexTransport constructor", () => {
-  // admits: boundary-io: construction without rexHost would result in a silent failure at tunnel-open time
-  test("throws config_missing when rexHost is absent", () => {
-    let err: unknown;
-    try { new ByoRexTransport({ url: "", directory: "/repo", transport: "rex" }); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-    if (isTeleportError(err)) expect(err.code).toBe("config_missing");
-  });
+    const attached = await finish(spawnTeleport(here, ["attach", "--session", SID]));
+    const seen = JSON.parse(attached.stdout) as { args: string[]; status: number };
+    expect(seen.status).toBe(200);
+    expect(seen.args).toEqual(["--server", expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/), "--session", SID, remote]);
+    expectNothingLeftBehind();
 
-  // admits: boundary-io: whitespace-only rexHost would pass to rex -S as an empty argument
-  test("throws config_missing when rexHost is whitespace only", () => {
-    let err: unknown;
-    try { new ByoRexTransport({ url: "", directory: "/repo", transport: "rex", rexHost: "  " }); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-    if (isTeleportError(err)) expect(err.code).toBe("config_missing");
-  });
-});
+    writeFileSync(join(remote, "app.ts"), "export const version = 3;\n");
+    // A default host for pushes must not redirect a pull away from the host in the lease.
+    const pulled = await finish(spawnTeleport(here, ["pull", "--session", SID], { TELEPORT_REX_HOST: "elsewhere" }));
+    expect(pulled.stderr).toBe("");
+    expect(pulled.code).toBe(0);
+    expect(readFileSync(join(local, "app.ts"), "utf8")).toBe("export const version = 3;\n");
+    expect(await leaseState()).toBe("local_active");
+    expectNothingLeftBehind();
 
-// --- directory validation (item 2) ---
+    expect(JSON.stringify(calls()) + pushed.stdout + pulled.stdout).not.toContain(REMOTE_PASSWORD);
+  }, 30_000);
 
-describe("ByoRexTransport directory validation", () => {
-  // admits: boundary-io: empty directory on push reaches the remote with no path; materialisation silently writes to cwd or fails non-obviously
-  test("pushBundle with empty directory throws config_missing before opening any tunnel", async () => {
-    let tunnelSpawned = false;
-    const transport = new ByoRexTransport(
-      { url: "", directory: "", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        spawnFn: () => { tunnelSpawned = true; return { kill: () => {} }; },
-        waitForTunnelFn: async () => {},
+  // admits: boundary-io: `rex hosts check` exits 0 for a dead or swapped host, so trusting the exit code sends the session anyway
+  test.each([
+    ["an unreachable host", { status: "unreachable_from_here", detail: "no route to host" }, "no route to host"],
+    ["a machine that is down", { status: "down" }, "down"],
+    ["a different machine", { status: "reachable", detail: "answers as another machine" }, "may not be the machine you added"],
+  ])("refuses %s before anything is sent", async (_name, check, message) => {
+    const { here, there } = await start({ check });
+    const { code, stderr } = await finish(spawnTeleport(here, pushArgs()));
+    expect(code).toBe(8);
+    expect(stderr).toContain(message);
+    expect(calls().map((c) => c.slice(0, 2))).toEqual([["hosts", "list"], ["hosts", "check"]]);
+    expect(there.requests).toEqual([]);
+    expect(await leaseState()).toBe("local_active");
+  }, 30_000);
+
+  // admits: boundary-io: `rex -S` dials a value it does not know as an address, so an unlisted one must stop at the list
+  test("refuses an address or unknown label and names the known hosts", async () => {
+    const { here } = await start();
+    const args = ["push", "--session", SID, "--rex-host", "127.0.0.1:7000", "--remote-dir", remote];
+    const { code, stderr } = await finish(spawnTeleport(here, args));
+    expect(code).toBe(2);
+    expect(stderr).toContain("known: devbox");
+    expect(calls()).toEqual([["hosts", "list", "--json"]]);
+  }, 30_000);
+
+  // admits: boundary-io: a tunnel that dies must report rex's stderr at once, not a timeout that hides it
+  test("reports rex's own error as soon as the tunnel exits", async () => {
+    const { here, there } = await start({ forward: "exits" });
+    const startedAt = Date.now();
+    const { code, stderr } = await finish(spawnTeleport(here, pushArgs()));
+    expect(code).toBe(8);
+    expect(stderr).toContain("bind: address already in use");
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(there.requests).toEqual([]);
+    expect(await leaseState()).toBe("local_active");
+    expectNothingLeftBehind();
+  }, 30_000);
+
+  // admits: integration: only a real process shows the exit status, the orphaned child and the stranded lease a signal can leave; the group case is what a terminal's Ctrl-C sends
+  test.each([
+    ["SIGINT to its process group", "SIGINT", 130, true],
+    ["SIGTERM to the process", "SIGTERM", 143, false],
+  ] as const)("%s mid-push closes the tunnel, restores the lease and exits with the signal's status", async (_name, signal, status, group) => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { here } = await start({
+      beforeRemote: async (path) => {
+        if (!path.endsWith("/receive")) return;
+        reached.resolve();
+        await release.promise;
       },
-    );
-    let err: unknown;
-    try { await transport.pushBundle(makeBundle()); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-    if (isTeleportError(err)) expect(err.code).toBe("config_missing");
-    expect(tunnelSpawned).toBe(false);
-  });
+    });
+    const proc = spawnTeleport(here, pushArgs(), {}, true);
+    await Promise.race([reached.promise, proc.exited]);
+    expect(proc.exitCode).toBeNull();
+    expect(isAlive(Number(readFileSync(join(stub, "forward.pid"), "utf8")))).toBe(true);
+    expect(await leaseState()).toBe("handing_off");
 
-  // admits: boundary-io: pullBundle with empty directory must not throw config_missing; pull recovers directory from the remote lease
-  test("pullBundle does not throw config_missing for empty directory", async () => {
-    const transport = new ByoRexTransport(
-      { url: "", directory: "", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15010,
-        spawnFn: () => ({ kill: () => {} }),
-        waitForTunnelFn: async () => {},
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-    let err: unknown;
-    try { await transport.pullBundle(SID); } catch (e) { err = e; }
-    if (isTeleportError(err)) expect(err.code).not.toBe("config_missing");
-  });
-});
-
-// --- SIGINT/SIGTERM cleanup (item 4) ---
-
-describe("ByoRexTransport signal handling", () => {
-  // admits: boundary-io: signal handlers must be registered before the first await inside the tunnel body and removed in finally even on error
-  test("withTunnel registers signal handler and removes it in finally after success", async () => {
-    let handlerRegistered = false;
-    let handlerRemoved = false;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15011,
-        spawnFn: () => ({ kill: () => {} }),
-        waitForTunnelFn: async () => {},
-        signalSetupFn: (_cleanup) => {
-          handlerRegistered = true;
-          return () => { handlerRemoved = true; };
-        },
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-
-    await transport.pushBundle(makeBundle());
-    expect(handlerRegistered).toBe(true);
-    expect(handlerRemoved).toBe(true);
-  });
-
-  // admits: boundary-io: cleanup must kill the tunnel child when the signal fires mid-operation
-  test("cleanup called during tunnel body kills the tunnel", async () => {
-    let tunnelKilled = false;
-    let registeredCleanup: (() => void) | undefined;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15012,
-        spawnFn: () => ({ kill: () => { tunnelKilled = true; } }),
-        waitForTunnelFn: async () => {
-          registeredCleanup?.();
-        },
-        signalSetupFn: (cleanup) => {
-          registeredCleanup = cleanup;
-          return () => {};
-        },
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-
-    await transport.pushBundle(makeBundle());
-    expect(tunnelKilled).toBe(true);
-  });
-});
-
-// --- Tunnel HTTP polling readiness (item 3) ---
-
-describe("ByoRexTransport tunnel readiness", () => {
-  // admits: boundary-io: waitForTunnelFn is called with the tunnel url so callers can substitute HTTP polling in tests
-  test("withTunnel calls waitForTunnelFn with tunnel url before RPC", async () => {
-    let polledUrl: string | undefined;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15013,
-        spawnFn: () => ({ kill: () => {} }),
-        waitForTunnelFn: async (url) => { polledUrl = url; },
-        signalSetupFn: (_c) => () => {},
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-
-    await transport.pushBundle(makeBundle());
-    expect(polledUrl).toBe("http://127.0.0.1:15013");
-  });
-
-  // admits: boundary-io: if waitForTunnelFn throws the tunnel must still be killed
-  test("withTunnel kills tunnel when waitForTunnelFn throws", async () => {
-    let tunnelKilled = false;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15014,
-        spawnFn: () => ({ kill: () => { tunnelKilled = true; } }),
-        waitForTunnelFn: async () => { throw new Error("timeout"); },
-        signalSetupFn: (_c) => () => {},
-      },
-    );
-
-    await expect(transport.pushBundle(makeBundle())).rejects.toThrow("timeout");
-    expect(tunnelKilled).toBe(true);
-  });
-});
-
-// --- pushBundle tunnel lifecycle ---
-
-describe("ByoRexTransport tunnel lifecycle", () => {
-  // admits: boundary-io: proves tunnel is spawned with -S m1 forward new, used for RPC push, and killed via kill() on success
-  test("pushBundle: probes host, opens tunnel with rex -S <host> forward new, delegates push, and kills tunnel", async () => {
-    let hostProbed = false;
-    let remoteServiceRead = false;
-    const tunnelArgSets: Array<readonly string[]> = [];
-    let tunnelKilled = false;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => { hostProbed = true; },
-        readRemoteServiceFn: async () => {
-          remoteServiceRead = true;
-          return { url: "http://127.0.0.1:4096", password: "s3cr3t" };
-        },
-        allocPortFn: async () => 15000,
-        spawnFn: (argv) => {
-          tunnelArgSets.push(argv);
-          return { kill: () => { tunnelKilled = true; } };
-        },
-        waitForTunnelFn: async () => {},
-        signalSetupFn: (_c) => () => {},
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-
-    const result = await transport.pushBundle(makeBundle());
-
-    expect(hostProbed).toBe(true);
-    expect(remoteServiceRead).toBe(true);
-    expect(tunnelArgSets).toHaveLength(1);
-    const args = tunnelArgSets[0]!;
-    expect(args).toContain("rex");
-    expect(args).toContain("-S");
-    expect(args).toContain("m1");
-    expect(args).toContain("forward");
-    expect(args).toContain("new");
-    expect(args.some((a) => a.includes("15000") && a.includes("4096"))).toBe(true);
-    expect(tunnelKilled).toBe(true);
-    expect(result.transport).toBe("rex");
-    expect(result.sessionId).toBe(SID);
-  });
-
-  // admits: boundary-io: service.json read failure must kill any already-opened tunnel and propagate the error
-  test("pullBundle: kills tunnel even when RPC pull throws", async () => {
-    let tunnelKilled = false;
-
-    const failFetch = (async (): Promise<Response> => new Response("error", { status: 500 })) as unknown as typeof fetch;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15001,
-        spawnFn: () => ({ kill: () => { tunnelKilled = true; } }),
-        waitForTunnelFn: async () => {},
-        signalSetupFn: (_c) => () => {},
-        rpcTransportFactory: makeRpcTransportStub(failFetch),
-      },
-    );
-
-    await expect(transport.pullBundle(SID)).rejects.toThrow();
-    expect(tunnelKilled).toBe(true);
-  });
-
-  // admits: boundary-io: unreachable host (hostProbe throws) must not open a tunnel
-  test("remoteStatus: unreachable host surfaces transport_error without spawning tunnel", async () => {
-    let tunnelSpawned = false;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "m1" },
-      {
-        hostProbe: async () => { throw new Error("connection refused"); },
-        readRemoteServiceFn: async () => { throw new Error("should not reach"); },
-        allocPortFn: async () => 15002,
-        spawnFn: () => { tunnelSpawned = true; return { kill: () => {} }; },
-        waitForTunnelFn: async () => {},
-      },
-    );
-
-    await expect(transport.remoteStatus()).rejects.toThrow("connection refused");
-    expect(tunnelSpawned).toBe(false);
-  });
-});
-
-// --- label validation (item 5) ---
-
-describe("ByoRexTransport label validation", () => {
-  // admits: boundary-io: unknown label must throw transport_error before opening tunnel; known hosts listed in message
-  test("probeHost throws transport_error when label is not in known hosts", async () => {
-    let err: unknown;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "unknown-machine" },
-      {
-        listHostsFn: async () => ({
-          home: { label: "", endpoint: "unix:///sock" },
-          hosts: [{ host: { label: "m1", endpoint: "tcp://10.0.0.1:2222" } }],
-          warnings: [],
-        }),
-        readRemoteServiceFn: async () => { throw new Error("should not reach"); },
-        allocPortFn: async () => 15020,
-        spawnFn: () => { throw new Error("should not spawn"); },
-        waitForTunnelFn: async () => {},
-      },
-    );
-
-    try { await transport.remoteStatus(); } catch (e) { err = e; }
-    expect(isTeleportError(err)).toBe(true);
-    if (isTeleportError(err)) {
-      expect(err.code).toBe("transport_error");
-      expect(err.message).toContain("m1");
-    }
-  });
-
-  // admits: boundary-io: raw addresses (containing ":") skip label validation and attempt the connection directly
-  test("probeHost skips label validation for raw address with colon", async () => {
-    let listHostsCalled = false;
-
-    const transport = new ByoRexTransport(
-      { url: "", directory: "/remote/repo", transport: "rex", rexHost: "10.0.0.1:2222" },
-      {
-        listHostsFn: async () => { listHostsCalled = true; return { home: { endpoint: "x" }, hosts: [], warnings: [] }; },
-        hostProbe: async () => {},
-        readRemoteServiceFn: async () => ({ url: "http://127.0.0.1:4096" }),
-        allocPortFn: async () => 15021,
-        spawnFn: () => ({ kill: () => {} }),
-        waitForTunnelFn: async () => {},
-        rpcTransportFactory: makeRpcTransportStub(makeRpcFetch()),
-      },
-    );
-
-    await transport.pushBundle(makeBundle());
-    expect(listHostsCalled).toBe(false);
-  });
+    process.kill(group ? -proc.pid : proc.pid, signal);
+    const { code, stderr } = await finish(proc);
+    release.resolve();
+    expect(code).toBe(status);
+    expect(stderr).toContain(signal === "SIGINT" ? "interrupted" : "terminated");
+    expect(await leaseState()).toBe("local_active");
+    expectNothingLeftBehind();
+  }, 30_000);
 });

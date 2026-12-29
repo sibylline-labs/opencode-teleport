@@ -105,7 +105,13 @@ export function resolveRemoteTarget(
   const url = args.remoteUrl ?? env["TELEPORT_REMOTE_URL"] ?? fileCfg.remoteUrl;
   const directory = args.remoteDir ?? env["TELEPORT_REMOTE_DIR"] ?? fileCfg.remoteDir;
   const sshHost = args.sshHost ?? env["TELEPORT_SSH"] ?? fileCfg.sshHost;
-  const rexHost = args.rexHost ?? env["TELEPORT_REX_HOST"] ?? fileCfg.rexHost;
+  if (args.rexHost !== undefined && args.transport !== undefined && args.transport !== "rex") {
+    throw new TeleportError("invalid_arguments", `--rex-host cannot be combined with --transport ${args.transport}.`);
+  }
+  // The default host is only for a push that names no other target: a pull goes back to the host in its lease.
+  const otherTarget = args.remoteUrl !== undefined || args.sshHost !== undefined;
+  const defaultRexHost = required && !otherTarget ? (nonEmpty(env["TELEPORT_REX_HOST"]) ?? fileCfg.rexHost) : undefined;
+  const rexHost = args.rexHost ?? defaultRexHost;
   const password = args.remotePassword ?? env["TELEPORT_REMOTE_PASSWORD"];
   const envTransport = env["TELEPORT_TRANSPORT"];
   const parsedEnvTransport = isTransportKind(envTransport) ? envTransport : undefined;
@@ -120,8 +126,7 @@ export function resolveRemoteTarget(
 
   const cloudRequested =
     args.transport === "cloud" ||
-    parsedEnvTransport === "cloud" ||
-    fileCfg.transport === "cloud" ||
+    (args.rexHost === undefined && (parsedEnvTransport === "cloud" || fileCfg.transport === "cloud")) ||
     args.runId !== undefined ||
     args.cloudUrl !== undefined ||
     (args.invokedAs === "cloud" && !hasExplicitByo);
@@ -140,6 +145,7 @@ export function resolveRemoteTarget(
 
   const transport: TransportKind | undefined =
     args.transport ??
+    (args.rexHost !== undefined ? "rex" : undefined) ??
     parsedEnvTransport ??
     fileCfg.transport ??
     (rexHost !== undefined ? "rex" : sshHost !== undefined ? "ssh" : undefined);
@@ -151,12 +157,16 @@ export function resolveRemoteTarget(
     );
   }
 
+  if (required && transport === "rex" && directory === undefined) {
+    throw new TeleportError("config_missing", "A push over Rex requires --remote-dir <path>, the repository on that host.");
+  }
+
   return {
     ...(url !== undefined ? { url } : {}),
-    ...(directory !== undefined ? { directory } : transport === "rex" ? { directory: "" } : {}),
+    ...(directory !== undefined ? { directory } : {}),
     ...(password !== undefined && password.length > 0 ? { password } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
-    ...(rexHost !== undefined ? { rexHost } : {}),
+    ...(rexHost !== undefined && transport === "rex" ? { rexHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
   };
 }

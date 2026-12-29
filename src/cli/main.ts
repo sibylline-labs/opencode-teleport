@@ -22,6 +22,7 @@ import { captureWorkspace, inspectRepo, materializeWorkspace, mutateSessionLease
 import { runAttach } from "../opencode/index";
 import { CloudTransport, type CloudFetch, type RemoteTarget } from "../transport/index";
 import { parseCliArgs } from "./args";
+import { attachTo } from "./attach";
 import { runCloudAuthCommand } from "./cloud-commands";
 import {
   resolveCloudApiUrl,
@@ -106,6 +107,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         ...(remote.url !== undefined && remote.transport !== "cloud" ? { remoteUrl: remote.url } : {}),
         ...(remote.directory !== undefined && remote.directory.length > 0 ? { remoteDir: remote.directory } : {}),
         ...(remote.password !== undefined ? { remotePassword: remote.password } : {}),
+        ...(remote.rexHost !== undefined ? { rexHost: remote.rexHost } : {}),
         env,
         ...(io.fetchFn !== undefined ? { fetchFn: io.fetchFn } : {}),
       });
@@ -113,12 +115,8 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         io.stdout(args.json ? JSON.stringify({ command: resolved.attachCommand }) : resolved.attachCommand.join(" "));
         return 0;
       }
-      return await attachRunner({
-        serverUrl: resolved.remoteUrl,
-        sessionId: resolved.sessionId,
-        ...(resolved.remoteDirectory.length > 0 ? { directory: resolved.remoteDirectory } : {}),
-        ...(resolved.attachPassword !== undefined ? { password: resolved.attachPassword } : {}),
-      });
+      const { attachPassword } = resolved;
+      return await attachTo({ ...resolved, ...(attachPassword !== undefined ? { password: attachPassword } : {}) }, attachRunner);
     }
 
     if (args.command === "_remote-receive") {
@@ -219,11 +217,12 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       const sessionId = parseSessionId(args.sessionId ?? env["OPENCODE_SESSION_ID"], "--session");
       const partialRemote = resolveRemoteTarget(args, localDir, env, true);
       const remote: RemoteTarget = {
-        url: partialRemote.url!,
+        url: partialRemote.url ?? "",
         directory: partialRemote.directory!,
         transport: partialRemote.transport ?? "local",
         ...(partialRemote.password !== undefined ? { password: partialRemote.password } : {}),
         ...(partialRemote.sshHost !== undefined ? { sshHost: partialRemote.sshHost } : {}),
+        ...(partialRemote.rexHost !== undefined ? { rexHost: partialRemote.rexHost } : {}),
         ...(partialRemote.cloudApiUrl !== undefined ? { cloudApiUrl: partialRemote.cloudApiUrl } : {}),
       };
       const cloudTransport =
@@ -253,13 +252,12 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       const shouldAttach =
         args.attach || (remote.transport === "cloud" && args.invokedAs === "cloud" && isTTY && !args.noAttach && !args.json);
       if (shouldAttach) {
-        const attachPassword = result.attachPassword ?? remote.password;
-        return await attachRunner({
-          serverUrl: result.remoteUrl,
-          sessionId: result.sessionId,
-          ...(result.remoteDirectory.length > 0 ? { directory: result.remoteDirectory } : {}),
-          ...(attachPassword !== undefined ? { password: attachPassword } : {}),
-        });
+        const password = result.attachPassword ?? remote.password;
+        const { rexHost } = remote;
+        return await attachTo(
+          { ...result, ...(rexHost !== undefined ? { rexHost } : {}), ...(password !== undefined ? { password } : {}) },
+          attachRunner,
+        );
       }
       return 0;
     }

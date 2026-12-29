@@ -230,18 +230,19 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
     if (shouldResume) {
       emit("resuming", "Resuming active turn on remote…", pushed.runId);
       const remotePassword = pushed.attachPassword ?? options.remote.password;
-      const remoteClient =
-        options.remoteClient ??
-        new OpenCodeServerClient({
-          url: pushed.remoteUrl,
-          ...(remotePassword !== undefined ? { password: remotePassword } : {}),
-        });
+      const remoteDirectory = pushed.remoteDirectory.length > 0 ? pushed.remoteDirectory : undefined;
       try {
-        await remoteClient.sendPrompt(
-          sessionId,
-          AUTO_RESUME_PROMPT,
-          pushed.remoteDirectory.length > 0 ? pushed.remoteDirectory : undefined,
-        );
+        if (transport.sendPrompt !== undefined) {
+          await transport.sendPrompt(sessionId, AUTO_RESUME_PROMPT, remoteDirectory);
+        } else {
+          const remoteClient =
+            options.remoteClient ??
+            new OpenCodeServerClient({
+              url: pushed.remoteUrl,
+              ...(remotePassword !== undefined ? { password: remotePassword } : {}),
+            });
+          await remoteClient.sendPrompt(sessionId, AUTO_RESUME_PROMPT, remoteDirectory);
+        }
         resumed = true;
       } catch {
         resumed = false;

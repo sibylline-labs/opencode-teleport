@@ -14,6 +14,8 @@ import {
   CloudTransport,
   DEFAULT_CLOUD_API_URL,
   normalizeCloudApiUrl,
+  rexAttachCommand,
+  rexHostUrl,
   type CloudFetch,
 } from "../transport/index";
 import type { TeleportProgressCallback } from "./progress";
@@ -45,6 +47,8 @@ export interface TeleportOffloadResult {
 export interface ResolvedAttachInfo {
   readonly sessionId: SessionId;
   readonly runId?: RunId;
+  /** Set when attaching needs a new tunnel to this Rex host; `remoteUrl` then only names the host. */
+  readonly rexHost?: string;
   readonly remoteUrl: string;
   readonly remoteDirectory: string;
   readonly attachCommand: readonly string[];
@@ -156,6 +160,7 @@ export async function resolveAttachInfo(options: {
   readonly cloudApiUrl?: string;
   readonly remoteUrl?: string;
   readonly remoteDir?: string;
+  readonly rexHost?: string;
   readonly remotePassword?: string;
   readonly env?: Record<string, string | undefined>;
   readonly fetchFn?: CloudFetch;
@@ -217,6 +222,16 @@ export async function resolveAttachInfo(options: {
       "config_missing",
       "Attach requires --session <ses_id> (or a single handed-off session in this repository).",
     );
+  }
+  const rexHost = options.rexHost ?? (options.remoteUrl === undefined ? matchedLease?.remote?.rexHost : undefined);
+  if (rexHost !== undefined) {
+    return {
+      sessionId,
+      rexHost,
+      remoteUrl: rexHostUrl(rexHost),
+      remoteDirectory: options.remoteDir ?? matchedLease?.remote?.directory ?? "",
+      attachCommand: rexAttachCommand(sessionId),
+    };
   }
   const remoteUrl = options.remoteUrl ?? matchedLease?.remote?.url;
   if (remoteUrl === undefined) {

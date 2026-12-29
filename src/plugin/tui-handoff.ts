@@ -40,7 +40,8 @@ export function buildSelfAttachCommand(
   if (target.runId !== undefined) {
     args.push("--run", target.runId);
     if (target.cloudApiUrl !== undefined) args.push("--cloud-url", target.cloudApiUrl);
-  } else if (target.remoteUrl !== undefined) {
+  } else if (target.remoteUrl !== undefined && !target.remoteUrl.startsWith("rex:")) {
+    // A `rex:` URL only names the host in the lease, which `teleport attach` reads for itself.
     args.push("--remote", target.remoteUrl);
     if (target.remoteDirectory !== undefined && target.remoteDirectory.length > 0) {
       args.push("--remote-dir", target.remoteDirectory);

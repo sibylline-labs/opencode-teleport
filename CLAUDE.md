@@ -24,6 +24,12 @@ Run the live two-server `opencode serve` end-to-end suite explicitly (requires `
 bun run test:e2e
 ```
 
+Run the same round trip over real Rex servers on throwaway home directories (requires `rex` and `opencode` on `PATH`):
+
+```bash
+bun run test:e2e:rex
+```
+
 ## Architecture & Plane Rules
 
 See [`docs/dev/LAYOUT.md`](docs/dev/LAYOUT.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full directory tree and invariants.
@@ -33,7 +39,7 @@ See [`docs/dev/LAYOUT.md`](docs/dev/LAYOUT.md) and [`docs/ARCHITECTURE.md`](docs
    - `src/core/`: 100% pure, runtime-agnostic types, `teleport-bundle@1` validation, secret scanning, POSIX ustar+gzip archive codec, lease state machine, and error catalog. Must never import from other planes or `node:child_process`.
    - `src/git/`: argv-only git subprocess execution, workspace capture/materialization, and atomic `.git/teleport-leases.json` persistence. Never uses shell interpolation.
    - `src/opencode/`: OpenCode V2 HTTP/CLI client with host-bound Basic auth, quiesce (`interrupt?resume=false` + `wait`), export, and safe replace-import with rollback.
-   - `src/transport/`: pluggable `TeleportTransport` adapters (`byo-local`, `byo-rpc`, `byo-ssh`).
+   - `src/transport/`: pluggable `TeleportTransport` adapters (`byo-local`, `byo-rpc`, `byo-rex`, `byo-ssh`).
    - `src/bus/`: optional `eris bus` handoff around a cloud push and pull; never fails a teleport.
    - `src/engine/`: transactional push, pull, and status orchestrators.
    - `src/plugin/`: OpenCode V2 server plugin (`/teleport` slash command, prompt-admission lease guard, `opencode-teleport` RPC).
