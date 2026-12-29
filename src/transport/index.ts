@@ -28,6 +28,8 @@ export {
   type ByoRpcTransportOptions,
 } from "./byo-rpc";
 export { ByoRexTransport, rexAttachCommand, rexHostUrl } from "./byo-rex";
+export { findRex } from "./rex-cli";
+export { listRexHosts, type RexHost } from "./rex-hosts";
 export { withRexServer, type RexServer } from "./rex-tunnel";
 export { ByoSshTransport } from "./byo-ssh";
 export {

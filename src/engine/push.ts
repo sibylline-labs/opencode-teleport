@@ -93,6 +93,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
   try {
     const localClient = options.localClient ?? new OpenCodeServerClient(options.localServer);
     const transport = options.transport ?? createTransport(options.remote);
+    await transport.assertReady?.(options.force !== undefined ? { force: options.force } : {});
 
     // Step 2: Hold bus events for the cloud session, so none reaches the local copy after its export
     if (bus !== undefined) busState = await bus.pause(sessionId);

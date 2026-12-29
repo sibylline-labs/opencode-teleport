@@ -64,6 +64,8 @@ export interface TeleportTransport {
   pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult>;
   pullBundle(sessionId: SessionId, options?: PullBundleOptions): Promise<TeleportBundleV1>;
   remoteStatus(): Promise<RemoteStatusResult>;
+  /** Throws when the remote cannot take a session. A push calls it before it interrupts the local one. */
+  assertReady?(options?: { readonly force?: boolean }): Promise<void>;
   /** Present when the pushed `remoteUrl` is not reachable by itself, so a prompt has to go through the transport. */
   sendPrompt?(sessionId: SessionId, text: string, directory?: string): Promise<void>;
 }

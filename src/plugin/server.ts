@@ -28,6 +28,7 @@ import {
   handleOffloadRpc,
   handlePullRpc,
   handlePushRpc,
+  handleRexHostsRpc,
   handleSessionsRpc,
   type HandlerRuntime,
 } from "./server-handlers";
@@ -192,6 +193,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
           }
         },
 
+        rex_hosts: async () => handleRexHostsRpc(),
         push: async (rawInput, callCtx) => {
           try {
             return await handlePushRpc(rawInput, rt);

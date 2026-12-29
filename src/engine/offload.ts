@@ -20,6 +20,7 @@ import {
 } from "../transport/index";
 import type { TeleportProgressCallback } from "./progress";
 import { teleportPush, type TeleportPushResult } from "./push";
+import { openRexBatch, sessionsElsewhere, wasStopped, type RexBatchTarget } from "./rex-batch";
 
 const INTERNAL_SESSION_RE = /^bus-filter:/i;
 
@@ -42,6 +43,8 @@ export interface OffloadFailure {
 export interface TeleportOffloadResult {
   readonly succeeded: readonly TeleportPushResult[];
   readonly failed: readonly OffloadFailure[];
+  /** The Rex host the sessions went to; absent for the cloud. */
+  readonly rexHost?: string;
 }
 
 export interface ResolvedAttachInfo {
@@ -103,6 +106,8 @@ export async function teleportOffload(options: {
   readonly localDir: string;
   readonly localServer: OpenCodeServerConfig;
   readonly cloudApiUrl?: string;
+  /** Moves the sessions to a Rex host instead of the cloud. */
+  readonly rex?: RexBatchTarget;
   readonly clean?: boolean;
   readonly resume?: boolean;
   readonly force?: boolean;
@@ -117,10 +122,31 @@ export async function teleportOffload(options: {
   const succeeded: TeleportPushResult[] = [];
   const failed: OffloadFailure[] = [];
 
-  for (const rawId of options.sessionIds) {
-    const sessionId = parseSessionId(rawId);
+  const sessionIds = options.sessionIds.map((id) => parseSessionId(id));
+  const elsewhere =
+    options.rex !== undefined
+      ? await sessionsElsewhere(new OpenCodeServerClient(options.localServer), options.localDir, sessionIds)
+      : new Map<SessionId, string>();
+  const rex =
+    options.rex !== undefined && elsewhere.size < sessionIds.length
+      ? await openRexBatch(options.rex, options.force !== undefined ? { force: options.force } : {})
+      : undefined;
+  const stopped = (err: TeleportError): TeleportError => {
+    if (succeeded.length === 0) return err;
+    const moved = succeeded.map((r) => r.sessionId).join(", ");
+    return new TeleportError(err.code, `${err.message} Already moved to '${options.rex?.host}': ${moved}.`);
+  };
+
+  for (const [index, sessionId] of sessionIds.entries()) {
+    const directory = elsewhere.get(sessionId);
+    if (directory !== undefined) {
+      const message = `Works in ${directory}, not in this worktree. Offload it from there.`;
+      failed.push({ sessionId, code: "invalid_arguments", message });
+      continue;
+    }
+    const position = sessionIds.length > 1 ? `${index + 1}/${sessionIds.length} · ` : "";
     try {
-      const transport = new CloudTransport({
+      const transport = rex?.transport ?? new CloudTransport({
         apiUrl,
         ...(options.env !== undefined ? { env: options.env } : {}),
         ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
@@ -131,7 +157,7 @@ export async function teleportOffload(options: {
         sessionId,
         localDir: options.localDir,
         localServer: options.localServer,
-        remote: { url: apiUrl, directory: "", transport: "cloud", cloudApiUrl: apiUrl },
+        remote: rex?.remote ?? { url: apiUrl, directory: "", transport: "cloud", cloudApiUrl: apiUrl },
         transport,
         ...(options.clean !== undefined ? { clean: options.clean } : {}),
         ...(options.resume !== undefined ? { resume: options.resume } : {}),
@@ -139,17 +165,27 @@ export async function teleportOffload(options: {
         ...(options.limits !== undefined ? { limits: options.limits } : {}),
         ...(options.onProgress !== undefined
           ? {
-              onProgress: (ev) => options.onProgress?.({ ...ev, operation: "offload" }),
+              onProgress: (ev) =>
+                options.onProgress?.({ ...ev, operation: "offload", message: `${position}${ev.message}` }),
             }
           : {}),
       });
       succeeded.push(res);
     } catch (err) {
+      if (wasStopped(err)) throw stopped(err);
       const safe = toSafeErrorSummary(err);
       failed.push({ sessionId, code: safe.code, message: safe.message });
     }
   }
-  return { succeeded, failed };
+  if (options.rex === undefined) return { succeeded, failed };
+  const resumed = await rex?.resume().catch((err: unknown) => {
+    throw wasStopped(err) ? stopped(err) : err;
+  });
+  return {
+    succeeded: succeeded.map((r) => ({ ...r, resumed: resumed?.has(r.sessionId) === true })),
+    failed,
+    rexHost: options.rex.host,
+  };
 }
 
 /** Resolves a handed-off cloud or BYO session for attach, minting a fresh cloud DAT when applicable. */

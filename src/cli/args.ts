@@ -204,7 +204,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case "--ssh":
         sshHost = readFlagValue(argv, i++, arg);
         break;
-      case "--rex-host": { rexHost = readFlagValue(argv, i++, arg); break; }
+      case "--to": case "--rex-host": { rexHost = readFlagValue(argv, i++, arg); break; }
       case "--transport": {
         const val = readFlagValue(argv, i++, arg);
         if (val !== "local" && val !== "rpc" && val !== "ssh" && val !== "rex" && val !== "cloud") {

@@ -20,9 +20,11 @@ export async function startFakeOpencode(options: {
   readonly active?: readonly string[];
   /** Held before a request is answered, so a test can act while it is in flight. */
   readonly before?: (path: string) => Promise<void>;
+  /** Receives what the plugin emits to its TUI. */
+  readonly onEvent?: (name: string, data: unknown) => void;
 }): Promise<FakeOpencode> {
   let rpc: Record<string, RpcHandler> = {};
-  const registration = { events: { emit: async () => {} }, dispose: async () => {} };
+  const registration = { events: { emit: async (name: string, data: unknown) => options.onEvent?.(name, data) }, dispose: async () => {} };
   const setup = createTeleportPlugin().setup as unknown as (ctx: unknown) => Promise<unknown>;
   await setup({
     options: {},
@@ -51,6 +53,10 @@ export async function startFakeOpencode(options: {
       if (path === "/health") return new Response("ok");
       if (req.headers.get("authorization") !== expectedAuth) return new Response("unauthorized", { status: 401 });
       await options.before?.(path);
+      if (path === "/api/session") {
+        const data = [...sessions.values()].map(({ info }) => ({ location: { directory: options.directory }, ...info }));
+        return Response.json({ data });
+      }
       if (path === "/api/session/active") {
         return Response.json({ data: Object.fromEntries((options.active ?? []).map((id) => [id, { type: "running" }])) });
       }
@@ -67,10 +73,10 @@ export async function startFakeOpencode(options: {
         const directory = new URL(req.url).searchParams.get("location[directory]");
         if (directory !== options.directory) return Response.json({ message: "not a git repository" }, { status: 400 });
         const { input } = (await req.json()) as { input: unknown };
-        const fail = (_tag: string, message: string): unknown => ({ failed: message });
+        const fail = (_tag: string, message: string, data: unknown): unknown => ({ rpcError: { message, data } });
         const output = (await rpc[call[1]!]!(input, { error: fail })) as Record<string, unknown>;
-        return "failed" in output
-          ? Response.json({ message: output["failed"] }, { status: 422 })
+        return "rpcError" in output
+          ? Response.json(output["rpcError"], { status: 422 })
           : Response.json({ output });
       }
       const session = /^\/api\/(?:experimental\/)?session\/(ses_\w+)(?:\/(\w+))?$/.exec(path);

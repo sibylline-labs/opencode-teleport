@@ -39,8 +39,8 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `lease_conflict`
 - **Exit code**: `5`
-- **Cause**: Attempted to push a session whose local lease is already `handed_off` to a remote host.
-- **Fix**: Run `teleport pull` to reclaim the session first, or pass `--force` if you intentionally want to supersede the remote copy.
+- **Cause**: Attempted to push a session whose local lease is already `handed_off` to a remote host, or to a directory on a Rex host where another teleported session is working.
+- **Fix**: Run `teleport pull` to reclaim the session the message names first, or pass `--force` if you intentionally want to supersede the remote copy.
 
 ## `lease_in_flight`
 - **Exit code**: `5`
@@ -59,8 +59,8 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `workspace_diverged`
 - **Exit code**: `5`
-- **Cause**: Local working tree changed after the session was handed off, so pulling would overwrite unrecorded local edits.
-- **Fix**: Commit, stash, or discard local edits first, or pass `--force` to replace local state with the remote bundle.
+- **Cause**: Local working tree changed after the session was handed off, so pulling would overwrite unrecorded local edits. For a push to a Rex host: the directory there has uncommitted changes that the push would delete.
+- **Fix**: Commit, stash, or discard the edits first, or pass `--force` to replace them. On a push, do that on the Rex host.
 
 ## `git_error`
 - **Exit code**: `6`
@@ -119,5 +119,5 @@ Every failure in `@sibylline-labs/opencode-teleport` carries a stable error code
 
 ## `terminated`
 - **Exit code**: `143`
-- **Cause**: SIGTERM while a Rex tunnel was open. The tunnel was closed and the local lease went back to what it was before the command.
+- **Cause**: SIGTERM, or SIGHUP from a closed terminal, while a Rex tunnel was open. The tunnel was closed and the local lease went back to what it was before the command.
 - **Fix**: As for `interrupted`.

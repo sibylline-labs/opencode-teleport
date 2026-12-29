@@ -1,4 +1,4 @@
-import { TeleportError, type SessionId, type TeleportBundleV1 } from "../core/index";
+import { isTeleportError, TeleportError, type SessionId, type TeleportBundleV1 } from "../core/index";
 import { OpenCodeServerClient } from "../opencode/index";
 import { ByoRpcTransport } from "./byo-rpc";
 import { withRexServer } from "./rex-tunnel";
@@ -44,6 +44,34 @@ export class ByoRexTransport implements TeleportTransport {
       const client = new OpenCodeServerClient(server);
       return fn(new ByoRpcTransport({ url: server.url, directory: this.directory, transport: "rpc" }, client), client);
     });
+  }
+
+  /**
+   * A push resets the remote directory to the incoming workspace, so it must hold no other session's work and no
+   * uncommitted edits. Edits that a pulled-back session left there are already on this machine.
+   */
+  async assertReady(options?: { readonly force?: boolean }): Promise<void> {
+    const where = `'${this.directory}' on Rex host '${this.host}'`;
+    const status = await this.remoteStatus().catch((err: unknown) => {
+      if (!isTeleportError(err) || err.details?.statusCode === undefined) throw err;
+      throw new TeleportError(err.code, `${where} cannot take a session: ${err.message.replace(/\.?$/, ".")} Check --remote-dir. Nothing was sent.`, err.details);
+    });
+    if (options?.force === true) return;
+    const leases = Object.values(status.leases.sessions);
+    const active = leases.find((l) => l.state === "remote_active");
+    if (active !== undefined) {
+      throw new TeleportError(
+        "lease_conflict",
+        `Session ${active.session_id} is already working in ${where}, and a push would reset its files. Pull it back first, use another --remote-dir, or pass --force. Nothing was sent.`,
+        { sessionId: active.session_id },
+      );
+    }
+    if (status.dirtyCount > 0 && !leases.some((l) => l.state === "released")) {
+      throw new TeleportError(
+        "workspace_diverged",
+        `${where} has ${status.dirtyCount} uncommitted change(s) that a push would delete. Commit or stash them there, or pass --force. Nothing was sent.`,
+      );
+    }
   }
 
   async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {

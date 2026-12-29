@@ -1,7 +1,6 @@
-import { isRunId, parseRunId, TeleportError, toSafeErrorSummary } from "../core/index";
-import { teleportPull, teleportPush, teleportStatus } from "../engine/index";
+import { isRunId, TeleportError } from "../core/index";
 import { discoverLocalOpenCodeServer, type OpenCodeServerConfig } from "../opencode/index";
-import { DEFAULT_CLOUD_API_URL, normalizeCloudApiUrl, type TransportKind } from "../transport/index";
+import type { TransportKind } from "../transport/index";
 
 export interface TeleportPluginOptions {
   readonly localServerUrl?: string;
@@ -79,6 +78,19 @@ function splitTokens(text: string): string[] {
 
 export type SlashTeleportAction = "menu" | "push" | "pull" | "attach" | "offload" | "login" | "status";
 
+export const SLASH_USAGE = "/teleport [cloud|<rex-host>|local|push|pull|attach|offload|login|status]";
+
+const SLASH_ACTIONS: ReadonlyMap<string, SlashTeleportAction> = new Map([
+  ["push", "push"],
+  ["cloud", "push"],
+  ["pull", "pull"],
+  ["local", "pull"],
+  ["attach", "attach"],
+  ["offload", "offload"],
+  ["login", "login"],
+  ["status", "status"],
+]);
+
 export interface ParsedSlashArgs {
   readonly action: SlashTeleportAction;
   readonly invokedAs?: "cloud" | "local";
@@ -87,6 +99,7 @@ export interface ParsedSlashArgs {
   readonly remoteDir?: string;
   readonly cloudUrl?: string;
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly transport?: TransportKind;
   readonly clean: boolean;
   readonly background: boolean;
@@ -103,25 +116,13 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
   }
 
   const invokedAs = first === "cloud" ? "cloud" : first === "local" ? "local" : undefined;
-  const action: SlashTeleportAction =
-    first === "push" || first === "cloud"
-      ? "push"
-      : first === "pull" || first === "local"
-        ? "pull"
-        : first === "attach"
-          ? "attach"
-          : first === "offload"
-            ? "offload"
-            : first === "login"
-              ? "login"
-              : first === "status"
-                ? "status"
-                : (() => {
-                    throw new TeleportError(
-                      "invalid_arguments",
-                      `Unknown /teleport subcommand '${first}'. Use: /teleport [cloud|local|push|pull|attach|offload|login|status].`,
-                    );
-                  })();
+  const verb = SLASH_ACTIONS.get(first);
+  if (verb === undefined && first.startsWith("-")) {
+    throw new TeleportError("invalid_arguments", `Unknown /teleport subcommand '${first}'. Use: ${SLASH_USAGE}.`);
+  }
+  // Any other first word names a Rex host, which is looked up before anything is sent to it.
+  const action = verb ?? "push";
+  let rexHost = verb === undefined ? tokens[0] : undefined;
 
   let runId: string | undefined;
   let remoteUrl: string | undefined;
@@ -157,11 +158,22 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
       cloudUrl = tokens[++i];
     } else if (arg === "--ssh" && tokens[i + 1] !== undefined) {
       sshHost = tokens[++i];
+    } else if ((arg === "--to" || arg === "--rex-host") && tokens[i + 1] !== undefined) {
+      rexHost = tokens[++i];
     } else if (arg === "--transport" && tokens[i + 1] !== undefined) {
       const t = tokens[++i];
       if (t === "local" || t === "rpc" || t === "ssh" || t === "cloud") transport = t;
     } else if ((action === "pull" || action === "attach") && !arg.startsWith("-") && runId === undefined && isRunId(arg)) {
       runId = arg;
+    }
+  }
+
+  if (rexHost !== undefined) {
+    if (action !== "push" && action !== "offload") {
+      throw new TeleportError("invalid_arguments", "--to works with push and offload. Pull and attach use the host the session went to.");
+    }
+    if (invokedAs === "cloud" || [remoteUrl, cloudUrl, sshHost, transport].some((v) => v !== undefined)) {
+      throw new TeleportError("invalid_arguments", `Rex host '${rexHost}' cannot be combined with another destination.`);
     }
   }
 
@@ -178,117 +190,7 @@ export function parseSlashTeleportArgs(text: string): ParsedSlashArgs {
     ...(remoteDir !== undefined ? { remoteDir } : {}),
     ...(cloudUrl !== undefined ? { cloudUrl } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
+    ...(rexHost !== undefined ? { rexHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
   };
-}
-
-export async function executeSlashTeleport(input: {
-  readonly sessionId: string;
-  readonly directory: string;
-  readonly text: string;
-  readonly options: TeleportPluginOptions;
-}): Promise<string> {
-  try {
-    const parsed = parseSlashTeleportArgs(input.text);
-    if (parsed.action === "status" || parsed.action === "menu") {
-      const status = await teleportStatus({ localDir: input.directory, sessionId: input.sessionId });
-      const leaseState = status.sessionLease?.state ?? "local_active";
-      const remoteHint = status.sessionLease?.remote ? ` -> ${status.sessionLease.remote.url}` : "";
-      const runHint = status.sessionLease?.remote?.runId ? ` run=${status.sessionLease.remote.runId}` : "";
-      return `Teleport status: branch=${status.branch} head=${status.headSha.slice(0, 8)} dirty=${status.dirtyCount} lease=${leaseState}${remoteHint}${runHint}`;
-    }
-
-    const localServer = resolvePluginLocalServer(input.options);
-    const remoteUrl = parsed.remoteUrl ?? input.options.defaultRemoteUrl ?? process.env["TELEPORT_REMOTE_URL"];
-    const remoteDir = parsed.remoteDir ?? input.options.defaultRemoteDir ?? process.env["TELEPORT_REMOTE_DIR"];
-    const remotePassword = input.options.defaultRemotePassword ?? process.env["TELEPORT_REMOTE_PASSWORD"];
-    const sshHost = parsed.sshHost ?? input.options.defaultRemoteSsh ?? process.env["TELEPORT_SSH"];
-    const cloudApiUrl = normalizeCloudApiUrl(
-      parsed.cloudUrl ?? input.options.defaultCloudUrl ?? process.env["TELEPORT_CLOUD_URL"] ?? DEFAULT_CLOUD_API_URL,
-    );
-    const hasByo =
-      parsed.remoteUrl !== undefined ||
-      parsed.remoteDir !== undefined ||
-      parsed.sshHost !== undefined ||
-      (remoteUrl !== undefined && remoteDir !== undefined);
-    const isCloud =
-      parsed.transport === "cloud" ||
-      parsed.runId !== undefined ||
-      parsed.cloudUrl !== undefined ||
-      input.options.defaultTransport === "cloud" ||
-      (parsed.invokedAs === "cloud" && !hasByo);
-    const transport: TransportKind = isCloud
-      ? "cloud"
-      : (parsed.transport ?? input.options.defaultTransport ?? (sshHost !== undefined ? "ssh" : "rpc"));
-
-    if (parsed.action === "push") {
-      if (!isCloud && (remoteUrl === undefined || remoteDir === undefined)) {
-        throw new TeleportError(
-          "config_missing",
-          "Pass --remote <url> --remote-dir <path> (or run /teleport cloud for Sibylline Cloud).",
-        );
-      }
-      const res = await teleportPush({
-        sessionId: input.sessionId,
-        localDir: input.directory,
-        localServer,
-        remote: isCloud
-          ? { url: cloudApiUrl, directory: "", transport: "cloud", cloudApiUrl }
-          : {
-              url: remoteUrl!,
-              directory: remoteDir!,
-              transport,
-              ...(remotePassword !== undefined ? { password: remotePassword } : {}),
-              ...(sshHost !== undefined ? { sshHost } : {}),
-            },
-        clean: parsed.clean,
-        resume: !parsed.pause,
-        force: parsed.force,
-        ...(input.options.maxUntrackedBytes !== undefined
-          ? { limits: { maxUntrackedTotalBytes: input.options.maxUntrackedBytes } }
-          : {}),
-      });
-      const runInfo = res.runId !== undefined ? ` run=${res.runId}` : "";
-      return `Teleported ${res.sessionId} -> ${res.remoteUrl}${runInfo} (lease ${res.leaseId}). Attach with: ${res.attachCommand.join(" ")}`;
-    }
-
-    const res = await teleportPull({
-      sessionId: input.sessionId,
-      ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
-      localDir: input.directory,
-      localServer,
-      ...(isCloud
-        ? {
-            remote: {
-              url: cloudApiUrl,
-              directory: "",
-              transport: "cloud" as const,
-              cloudApiUrl,
-              ...(parsed.runId !== undefined ? { runId: parseRunId(parsed.runId, "run_id") } : {}),
-            },
-          }
-        : remoteUrl !== undefined || remoteDir !== undefined
-          ? {
-              remote: {
-                ...(remoteUrl !== undefined ? { url: remoteUrl } : {}),
-                ...(remoteDir !== undefined ? { directory: remoteDir } : {}),
-                transport,
-                ...(remotePassword !== undefined ? { password: remotePassword } : {}),
-                ...(sshHost !== undefined ? { sshHost } : {}),
-              },
-            }
-          : {}),
-      clean: parsed.clean,
-      resume: !parsed.pause,
-      force: parsed.force,
-      ...(input.options.maxUntrackedBytes !== undefined
-        ? { limits: { maxUntrackedTotalBytes: input.options.maxUntrackedBytes } }
-        : {}),
-    });
-    const resumeSuffix = res.resumed ? " (resumed)" : "";
-    return `Pulled ${res.sessionId} back locally: branch=${res.branch} head=${res.headSha.slice(0, 8)} messages=${res.messageCount}${resumeSuffix}.`;
-  } catch (err) {
-    const safe = toSafeErrorSummary(err);
-    return `Teleport failed [${safe.code}]: ${safe.message}`;
-  }
 }
