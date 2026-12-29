@@ -114,7 +114,7 @@ export function formatOffloadResult(result: TeleportOffloadResult, asJson: boole
     failed: result.failed,
   };
   if (asJson) return JSON.stringify(safe, null, 2);
-  const lines = [`Offloaded ${result.succeeded.length} session(s) to Cloud (${result.failed.length} failed)`];
+  const lines = [`Offloaded ${result.succeeded.length} session(s) to ${result.rexHost ?? "Cloud"} (${result.failed.length} failed)`];
   for (const ok of result.succeeded) {
     lines.push(`  + ${ok.sessionId} -> ${ok.runId ?? ok.remoteUrl}${ok.resumed ? " (resumed)" : ""}`);
   }

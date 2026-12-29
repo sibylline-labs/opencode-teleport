@@ -14,6 +14,7 @@ export interface ProgressController {
     readonly sessionId?: string;
     readonly stage: string;
     readonly message: string;
+    readonly target?: string;
   }) => void;
   readonly update: (patch: {
     readonly stage?: string;
@@ -43,6 +44,8 @@ export function createProgressController(
   let slotsMounted = false;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let lastToastAt = 0;
+  /** An offload begun here ends when its batch does, not when its first session completes. */
+  let batchRunning = false;
 
   const stopTicker = () => {
     if (tickTimer !== null) {
@@ -83,11 +86,13 @@ export function createProgressController(
   const begin: ProgressController["begin"] = (op) => {
     const now = Date.now();
     lastToastAt = now;
+    batchRunning = op.operation === "offload";
     const next: ActiveTeleportProgress = {
       operation: op.operation,
       ...(op.sessionId !== undefined ? { sessionId: op.sessionId } : {}),
       stage: op.stage,
       message: op.message,
+      ...(op.target !== undefined ? { target: op.target } : {}),
       startedAt: now,
       tick: 0,
     };
@@ -118,6 +123,7 @@ export function createProgressController(
   };
 
   const clear = () => {
+    batchRunning = false;
     stopTicker();
     updateUiState((draft) => {
       draft.active = null;
@@ -126,7 +132,7 @@ export function createProgressController(
 
   const onRpcEvent: ProgressController["onRpcEvent"] = (data) => {
     const op = data.operation === "pull" ? "pull" : data.operation === "offload" ? "offload" : "push";
-    if (data.stage === "completed") {
+    if (data.stage === "completed" && !batchRunning) {
       clear();
     } else if (typeof data.message === "string") {
       const now = Date.now();
@@ -137,7 +143,7 @@ export function createProgressController(
             ...(typeof data.session_id === "string" ? { sessionId: data.session_id } : {}),
             stage: typeof data.stage === "string" ? data.stage : "working",
             message: data.message!,
-            ...(typeof data.run_id === "string" ? { runId: data.run_id } : {}),
+            ...(typeof data.run_id === "string" ? { runId: data.run_id } : { target: "" }),
             startedAt: now,
             tick: 0,
           };

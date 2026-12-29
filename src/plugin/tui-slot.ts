@@ -5,6 +5,8 @@ export interface ActiveTeleportProgress {
   readonly sessionId?: string;
   readonly stage: string;
   readonly message: string;
+  /** Where the session is going: a Rex host label, "Cloud" when absent, or empty when not known. */
+  readonly target?: string;
   readonly runId?: string;
   readonly startedAt: number;
   readonly tick: number;
@@ -20,12 +22,12 @@ const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 export function formatActiveProgressLine(active: ActiveTeleportProgress, nowMs: number = Date.now()): string {
   const frame = SPINNER_FRAMES[active.tick % SPINNER_FRAMES.length]!;
   const elapsedS = Math.max(0, Math.floor((nowMs - active.startedAt) / 1000));
+  const target = active.target ?? "Cloud";
+  const toTarget = target.length > 0 ? ` to ${target}` : "";
   const verb =
     active.operation === "pull"
       ? "Pulling back locally"
-      : active.operation === "offload"
-        ? "Offloading to Cloud"
-        : "Teleporting to Cloud";
+      : `${active.operation === "offload" ? "Offloading" : "Teleporting"}${toTarget}`;
   const runSuffix = active.runId !== undefined ? ` · ${active.runId.slice(-6)}` : "";
   return `${frame} ${verb} (${elapsedS}s) · ${active.message}${runSuffix}`;
 }
@@ -62,23 +64,24 @@ export interface MountedTeleportSlots {
  * 2. `prompt.footer.status`: compact live spinner while active, or `[cloud · <run>]` badge while handed off
  * 3. `home.footer.status`: live spinner on Home during pull tab re-open or Home-initiated pulls
  *
- * Dynamically loads `@opentui/solid` and `solid-js` at runtime so the package keeps zero
- * compile-time UI peer dependencies and degrades cleanly in headless test hosts.
+ * Loads `@opentui/solid` and `solid-js` at runtime so the package keeps zero compile-time UI peer
+ * dependencies and degrades cleanly in headless test hosts.
  */
 export async function mountTeleportSlots(
   context: Plugin.Context,
   opts: {
     readonly state: HandedOffBadgeState;
     readonly onTabsObserved?: () => void;
+    /** Imports `@opentui/solid` and `solid-js`. The entry file passes it in, since OpenCode supplies them only there. */
+    readonly loadUi: () => Promise<{ readonly ui: unknown; readonly solid: unknown }>;
   },
 ): Promise<MountedTeleportSlots> {
   let uiSolid: OpenTuiSolidRuntime | null = null;
   let solidJs: SolidJsRuntime | null = null;
   try {
-    const uiMod = "@opentui/solid";
-    const coreMod = "solid-js";
-    uiSolid = (await import(uiMod)) as OpenTuiSolidRuntime;
-    solidJs = (await import(coreMod)) as SolidJsRuntime;
+    const loaded = await opts.loadUi();
+    uiSolid = loaded.ui as OpenTuiSolidRuntime;
+    solidJs = loaded.solid as SolidJsRuntime;
   } catch {
     return { mounted: false, stop: () => {} };
   }

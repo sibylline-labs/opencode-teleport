@@ -14,6 +14,7 @@ import {
 import type { TeleportProgressEvent } from "../engine/index";
 import {
   captureWorkspace,
+  computeWorkspaceFingerprint,
   inspectRepo,
   materializeWorkspace,
   mutateSessionLease,
@@ -28,6 +29,7 @@ import {
   handleOffloadRpc,
   handlePullRpc,
   handlePushRpc,
+  handleRexHostsRpc,
   handleSessionsRpc,
   type HandlerRuntime,
 } from "./server-handlers";
@@ -145,6 +147,8 @@ export function createTeleportPlugin(): Plugin.Plugin {
               typeof input.max_untracked_bytes === "number" ? input.max_untracked_bytes : undefined;
 
             const info = await inspectRepo(directory);
+            // Taken before the capture: an edit made during it then reads as one the pull may have missed.
+            const fingerprint = await computeWorkspaceFingerprint(info.worktreeRoot);
             const captured = await captureWorkspace({
               cwd: info.worktreeRoot,
               ...(baseSha !== undefined ? { baseSha } : {}),
@@ -154,7 +158,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
             const leaseId = generateLeaseId();
             const nowIso = new Date().toISOString();
             await mutateSessionLease(info.gitDir, sessionId, (cur) => ({
-              next: releaseRemoteLease(cur, { sessionId, leaseId, nowIso }),
+              next: releaseRemoteLease(cur, { sessionId, leaseId, fingerprint, nowIso }),
               result: undefined,
             }));
 
@@ -183,6 +187,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
               branch: info.branch,
               head_sha: info.headSha,
               dirty_count: dirtyCount,
+              fingerprint: await computeWorkspaceFingerprint(info.worktreeRoot),
               leases: readLeaseStore(info.gitDir),
             };
           } catch (err) {
@@ -192,6 +197,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
           }
         },
 
+        rex_hosts: async () => handleRexHostsRpc(),
         push: async (rawInput, callCtx) => {
           try {
             return await handlePushRpc(rawInput, rt);

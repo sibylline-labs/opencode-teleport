@@ -3,9 +3,18 @@ import type { LeaseStoreDocument } from "../core/index";
 import { TeleportRpc } from "./rpc";
 import { resolveActiveSession, type SessionsSnapshot, type TuiTeleportCallbacks } from "./tui-actions";
 import { dispatchTuiTeleport } from "./tui-menu";
+import { rexHostOf } from "./tui-handoff";
 import { createProgressController } from "./tui-progress";
 import { createPullReopenTracker } from "./tui-reopen";
+import { createRexDirectories } from "./tui-rex";
 import { mountTeleportSlots, type HandedOffBadgeState } from "./tui-slot";
+
+/** Literal imports in this file: OpenCode supplies its own UI packages here and in no other file of the plugin. */
+async function loadUi(): Promise<{ readonly ui: unknown; readonly solid: unknown }> {
+  // @ts-ignore -- supplied by OpenCode, not a dependency of this package
+  const [ui, solid] = await Promise.all([import("@opentui/solid"), import("solid-js")]);
+  return { ui, solid };
+}
 
 export function createTeleportTuiPlugin(): Plugin.Definition {
   return {
@@ -22,7 +31,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
             if (rec.state === "handed_off") {
               const runTag = rec.remote?.runId !== undefined ? ` · ${rec.remote.runId.slice(-6)}` : "";
               next[sid] = {
-                label: `cloud${runTag}`,
+                label: rexHostOf(rec.remote?.url) ?? `cloud${runTag}`,
                 ...(rec.remote?.runId !== undefined ? { runId: rec.remote.runId } : {}),
               };
             }
@@ -81,20 +90,22 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
           readonly state?: string;
           readonly message?: string;
           readonly run_id?: string;
+          readonly remote_url?: string;
         };
+        const rexHost = rexHostOf(data?.remote_url);
         if (typeof data?.session_id === "string" && data.state === "handed_off") {
           const sid = data.session_id;
           const runTag = typeof data.run_id === "string" ? ` · ${data.run_id.slice(-6)}` : "";
           updateUiState((draft) => {
             draft.sessions[sid] = {
-              label: `cloud${runTag}`,
+              label: rexHost ?? `cloud${runTag}`,
               ...(typeof data.run_id === "string" ? { runId: data.run_id } : {}),
             };
           });
         }
         if (typeof data?.message !== "string") return;
         context.ui.toast.show({
-          title: data.state === "handed_off" ? "Session is in Cloud" : "Session lease locked",
+          title: data.state === "handed_off" ? `Session is ${rexHost !== null ? `on ${rexHost}` : "in Cloud"}` : "Session lease locked",
           message: data.message,
           variant: "warning",
           duration: 10_000,
@@ -122,6 +133,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
         clearProgress: progress.clear,
         markPullStarting: reopenTracker.markPullStarting,
         restorePulledSession: reopenTracker.restoreSession,
+        rexDirectories: createRexDirectories(context),
       };
       context.keymap.layer(() => ({
         mode: "global",
@@ -130,7 +142,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
           {
             id: "teleport.slash",
             title: "Teleport Session",
-            description: "Teleport session & workspace to/from Cloud or remote OpenCode (cloud|local|pull|attach|offload|status|login)",
+            description: "Teleport session & workspace to/from Cloud, a Rex host or remote OpenCode (cloud|<rex-host>|local|pull|attach|offload|status|login)",
             group: "Teleport",
             palette: true,
             suggested: true,
@@ -162,7 +174,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
           {
             id: "teleport.offload",
             title: "Teleport: Offload Active Sessions",
-            description: "Batch-offload running local sessions to Sibylline Cloud",
+            description: "Batch-offload running local sessions to Sibylline Cloud (or a Rex host with /teleport offload --to)",
             group: "Teleport",
             palette: true,
             run: async () => {
@@ -194,6 +206,7 @@ export function createTeleportTuiPlugin(): Plugin.Definition {
 
       const slots = await mountTeleportSlots(context, {
         state: uiState,
+        loadUi,
         onTabsObserved: reopenTracker.snapshotOpenTabs,
       });
       progress.setSlotsMounted(slots.mounted);

@@ -11,6 +11,7 @@ import {
   copyTextToClipboard,
   openAttachedInRex,
   resolveRexBinary,
+  rexHostOf,
   type AttachHandoffTarget,
 } from "./tui-handoff";
 
@@ -78,7 +79,7 @@ export async function runAttachAction(context: Plugin.Context, parsed: ParsedSla
   if (resolveRexBinary() !== null) {
     const rex = await openAttachedInRex(target);
     if (rex.opened) {
-      context.ui.toast.show({ title: "Teleport", message: "Opened cloud session in Rex.", variant: "success" });
+      context.ui.toast.show({ title: "Teleport", message: `Opened the session on ${rexHostOf(remoteUrl) ?? "Cloud"} in Rex.`, variant: "success" });
       return;
     }
   }

@@ -2,14 +2,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
-import { execGit, inspectRepo, readSessionLease } from "../../src/git/index";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { inspectRepo, readSessionLease } from "../../src/git/index";
 import { parseSessionId, type SessionExportPayload } from "../../src/core/index";
+import { makeClonePair } from "../fixtures/clone-pair";
 import { startFakeOpencode, type FakeOpencode } from "../fixtures/fake-opencode";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const STUB_BIN = join(REPO_ROOT, "test/fixtures/rex-stub");
 const SID = parseSessionId("ses_0123456789abcdef");
+const OTHER = parseSessionId("ses_1111111111111111");
+const THIRD = parseSessionId("ses_2222222222222222");
+const ELSEWHERE = parseSessionId("ses_3333333333333333");
 const REMOTE_PASSWORD = "remote-service-password";
 
 let root: string;
@@ -21,19 +25,9 @@ let servers: FakeOpencode[];
 beforeEach(async () => {
   root = mkdtempSync(join(realpathSync(tmpdir()), "tpt-rex-"));
   stub = join(root, "stub");
-  local = join(root, "local");
-  remote = join(root, "remote");
   servers = [];
   for (const dir of [stub, join(root, "home"), join(root, "tmp")]) mkdirSync(dir);
-  const origin = join(root, "origin.git");
-  await execGit(["init", "--bare", "-b", "main", origin], { cwd: root });
-  await execGit(["clone", origin, local], { cwd: root });
-  writeFileSync(join(local, "app.ts"), "export const version = 1;\n");
-  const identity = ["-c", "user.email=dev@example.com", "-c", "user.name=Dev"];
-  await execGit(["add", "."], { cwd: local });
-  await execGit([...identity, "commit", "-m", "initial commit"], { cwd: local });
-  await execGit(["push", "-u", "origin", "main"], { cwd: local });
-  await execGit(["clone", origin, remote], { cwd: root });
+  ({ local, remote } = await makeClonePair(root));
 });
 
 afterEach(async () => {
@@ -44,20 +38,22 @@ afterEach(async () => {
 interface Scenario {
   readonly check?: { readonly status: string; readonly detail?: string };
   readonly forward?: "relays" | "exits";
-  readonly active?: boolean;
+  readonly active?: readonly string[];
   readonly beforeRemote?: (path: string) => Promise<void>;
+  readonly olderPlugin?: boolean;
 }
 
 async function start(scenario: Scenario = {}): Promise<{ readonly here: FakeOpencode; readonly there: FakeOpencode }> {
   const here = await startFakeOpencode({
     directory: local,
     password: "local-password",
-    ...(scenario.active === true ? { active: [SID] } : {}),
+    ...(scenario.active !== undefined ? { active: scenario.active } : {}),
   });
   const there = await startFakeOpencode({
     directory: remote,
     password: REMOTE_PASSWORD,
     ...(scenario.beforeRemote !== undefined ? { before: scenario.beforeRemote } : {}),
+    ...(scenario.olderPlugin !== undefined ? { olderPlugin: scenario.olderPlugin } : {}),
   });
   servers.push(here, there);
   here.sessions.set(SID, { info: { id: SID, title: "over rex" }, messages: [] } as SessionExportPayload);
@@ -97,6 +93,8 @@ async function finish(proc: ReturnType<typeof spawnTeleport>) {
 const PUSH = ["push", "--session", SID, "--rex-host", "devbox"];
 const pushArgs = (): string[] => [...PUSH, "--remote-dir", remote];
 
+const interrupted = (server: FakeOpencode): boolean => server.requests.some((r) => r.endsWith("/interrupt"));
+
 const calls = (): string[][] =>
   readFileSync(join(stub, "calls.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
 
@@ -125,7 +123,7 @@ function expectNothingLeftBehind(): void {
 describe("teleport over a Rex host", () => {
   // admits: integration: a flag dropped between the CLI and the transport, or a changed rex JSON shape, only shows when the whole chain runs
   test("push, attach and a pull with no flags work from the lease and leave nothing behind", async () => {
-    const { here, there } = await start({ active: true });
+    const { here, there } = await start({ active: [SID] });
     writeFileSync(join(local, "app.ts"), "export const version = 2;\n");
 
     const pushed = await finish(spawnTeleport(here, pushArgs()));
@@ -173,6 +171,113 @@ describe("teleport over a Rex host", () => {
     expect(await leaseState()).toBe("local_active");
   }, 30_000);
 
+  // admits: integration: a push runs `git reset --hard` in the remote clone, so work it would destroy, and the local turn, must both survive a refusal
+  test("refuses a remote directory with someone's uncommitted work, before interrupting the local session", async () => {
+    const { here, there } = await start({ active: [SID] });
+    writeFileSync(join(remote, "app.ts"), "export const theirs = true;\n");
+    const refused = await finish(spawnTeleport(here, pushArgs()));
+    expect(refused.code).toBe(5);
+    expect(refused.stderr).toContain("1 uncommitted change(s) that a push would delete");
+    expect(readFileSync(join(remote, "app.ts"), "utf8")).toBe("export const theirs = true;\n");
+    expect(interrupted(here)).toBe(false);
+    expect(await leaseState()).toBe("local_active");
+
+    const forced = await finish(spawnTeleport(here, [...pushArgs(), "--force"]));
+    expect(forced.stderr).toBe("");
+    here.sessions.set(OTHER, { info: { id: OTHER, title: "second" }, messages: [] } as SessionExportPayload);
+    const second = await finish(spawnTeleport(here, ["push", "--session", OTHER, "--rex-host", "devbox", "--remote-dir", remote]));
+    expect(second.code).toBe(5);
+    expect(second.stderr).toContain(`Session ${SID} is already working in`);
+    expect(there.sessions.has(OTHER)).toBe(false);
+  }, 30_000);
+
+  // admits: integration: the pulled files stay uncommitted on the host, so the check must tell them from work that exists nowhere else, on every push and not only the first
+  test.each([
+    ["accepts what the last pull brought back", {}, [], null, null],
+    ["refuses an edit made after the pull", {}, [], "export const later = true;\n", "has 1 uncommitted change(s)"],
+    ["refuses files a transcript-only pull left behind", {}, ["--clean", "--force"], null, "has 1 uncommitted change(s)"],
+    ["refuses when the plugin there cannot say", { olderPlugin: true }, [], null, "Update the plugin there"],
+  ] as const)("push, pull, push again: %s", async (_name, scenario, pullFlags, edit, refusal) => {
+    const { here } = await start(scenario);
+    writeFileSync(join(local, "app.ts"), "export const version = 2;\n");
+    expect((await finish(spawnTeleport(here, pushArgs()))).stderr).toBe("");
+    writeFileSync(join(remote, "app.ts"), "export const version = 3;\n");
+    expect((await finish(spawnTeleport(here, ["pull", "--session", SID, ...pullFlags]))).stderr).toBe("");
+    if (edit !== null) writeFileSync(join(remote, "app.ts"), edit);
+    const before = readFileSync(join(remote, "app.ts"), "utf8");
+    here.requests.length = 0;
+
+    const again = await finish(spawnTeleport(here, pushArgs()));
+    if (refusal === null) {
+      expect(again.stderr).toBe("");
+      expect(await leaseState()).toBe("handed_off");
+      return;
+    }
+    expect(again.code).toBe(5);
+    expect(again.stderr).toContain(refusal);
+    expect(again.stderr).toContain("--force");
+    expect(readFileSync(join(remote, "app.ts"), "utf8")).toBe(before);
+    expect(interrupted(here)).toBe(false);
+    expect(await leaseState()).toBe("local_active");
+  }, 30_000);
+
+  // admits: boundary-io: an opencode server started from a Rex pane inherits REX_BIN_DIR but not a PATH with rex on it
+  test("finds rex through REX_BIN_DIR when it is not on PATH", async () => {
+    const { here } = await start();
+    const env = { PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), REX_BIN_DIR: STUB_BIN };
+    const { code, stderr } = await finish(spawnTeleport(here, pushArgs(), env));
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+  }, 30_000);
+
+  // admits: integration: every push resets the shared remote directory, so a session resumed before the last one arrives would lose its edits
+  test("offload --to moves this worktree's sessions, resumes them only after the last push, and leaves others here", async () => {
+    const { here, there } = await start({ active: [SID, OTHER, ELSEWHERE] });
+    writeFileSync(join(local, "app.ts"), "export const version = 2;\n");
+    here.sessions.set(OTHER, { info: { id: OTHER, title: "second" }, messages: [] } as SessionExportPayload);
+    const info = { id: ELSEWHERE, title: "other repository", location: { directory: remote } };
+    here.sessions.set(ELSEWHERE, { info, messages: [] } as SessionExportPayload);
+
+    const { code, stdout, stderr } = await finish(spawnTeleport(here, ["offload", "--to", "devbox", "--remote-dir", remote]));
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    const out = JSON.parse(stdout) as { succeeded: { sessionId: string; resumed: boolean }[]; failed: { sessionId: string }[] };
+    expect(out.succeeded.map((s) => [s.sessionId, s.resumed]).sort()).toEqual([[OTHER, true], [SID, true]].sort());
+    expect(out.failed.map((f) => f.sessionId)).toEqual([ELSEWHERE]);
+    expect([...there.sessions.keys()].sort()).toEqual([OTHER, SID].sort());
+    expect(readFileSync(join(remote, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+    const lastPush = there.requests.findLastIndex((r) => r.endsWith("/receive"));
+    expect(there.requests.findIndex((r) => r.endsWith("/prompt"))).toBeGreaterThan(lastPush);
+    expectNothingLeftBehind();
+  }, 30_000);
+
+  // admits: integration: a batch that treats Ctrl-C as one failed session goes on to move the next one
+  test("Ctrl-C during offload stops the batch and names what already moved", async () => {
+    const secondPush = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let received = 0;
+    const { here, there } = await start({
+      beforeRemote: async (path) => {
+        if (!path.endsWith("/receive") || ++received !== 2) return;
+        secondPush.resolve();
+        await release.promise;
+      },
+    });
+    for (const id of [OTHER, THIRD]) here.sessions.set(id, { info: { id, title: id }, messages: [] } as SessionExportPayload);
+    const ids = [SID, OTHER, THIRD].flatMap((id) => ["--session", id]);
+    const proc = spawnTeleport(here, ["offload", "--to", "devbox", "--remote-dir", remote, ...ids], {}, true);
+    await Promise.race([secondPush.promise, proc.exited]);
+    expect(proc.exitCode).toBeNull();
+    process.kill(-proc.pid, "SIGINT");
+    const { code, stderr } = await finish(proc);
+    release.resolve();
+    expect(code).toBe(130);
+    expect(stderr).toContain(`Already moved to 'devbox': ${SID}.`);
+    expect(there.sessions.has(THIRD)).toBe(false);
+    expect(await leaseState()).toBe("handed_off");
+    expectNothingLeftBehind();
+  }, 30_000);
+
   // admits: boundary-io: `rex -S` dials a value it does not know as an address, so an unlisted one must stop at the list
   test("refuses an address or unknown label and names the known hosts", async () => {
     const { here } = await start();
@@ -200,6 +305,7 @@ describe("teleport over a Rex host", () => {
   test.each([
     ["SIGINT to its process group", "SIGINT", 130, true],
     ["SIGTERM to the process", "SIGTERM", 143, false],
+    ["SIGHUP from a closed terminal", "SIGHUP", 143, true],
   ] as const)("%s mid-push closes the tunnel, restores the lease and exits with the signal's status", async (_name, signal, status, group) => {
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

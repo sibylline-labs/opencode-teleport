@@ -27,6 +27,7 @@ function needSession(args) {
 }
 
 const args = [...argv];
+if (args[0] === "--timeout") args.splice(0, 2);
 if (args[0] === "-S") {
   const server = args.splice(0, 2)[1];
   if (server !== scenario.label) fail(`host "${server}" could not be reached`, 4);
@@ -36,7 +37,11 @@ const [verb, ...rest] = args;
 if (verb === "hosts" && rest[0] === "list") {
   print({ home: { label: "", endpoint: "unix:///home.sock" }, hosts: [{ host: { label: scenario.label, endpoints: ["http://box"] }, from: "home", held: false }], warnings: [] });
 }
-if (verb === "hosts" && rest[0] === "check") {
+if (verb === "hosts" && rest[0] === "check" && rest[1] === "--json") {
+  if (scenario.list === "hangs") setInterval(() => {}, 1000);
+  else if (scenario.list === "junk") print("not a host list");
+  else print({ hosts: [{ label: scenario.label, endpoint: "http://box", ...scenario.check }, { label: "asleep", status: "unreachable_from_here", detail: "timed out" }] });
+} else if (verb === "hosts" && rest[0] === "check") {
   if (rest[1] !== scenario.label) fail(`no host has that label: "${rest[1]}"`, 1);
   print({ hosts: [{ label: scenario.label, endpoint: "http://box", ...scenario.check }] });
 }
@@ -55,7 +60,9 @@ if (verb === "cp") {
   copyFileSync(join(dir, "service.json"), rest.at(-1));
   process.exit(0);
 }
-if (verb === "forward" && rest[0] === "new") {
+if (verb === "hosts") {
+  // Still listing: `hangs` never answers.
+} else if (verb === "forward" && rest[0] === "new") {
   needSession(rest);
   if (scenario.forward === "exits") fail("listening for -L: bind: address already in use", 1);
   const [host, port, targetHost, targetPort] = rest[rest.indexOf("-L") + 1].split(":");

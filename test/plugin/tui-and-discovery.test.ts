@@ -451,6 +451,7 @@ describe("service.json auto-discovery, --clean mode, auto-resume, DAT attach, of
           const state = opts.initial;
           return [state, (fn: (d: Record<string, unknown>) => void) => fn(state)];
         },
+        store: (_key: string, opts: { initial: object }) => [opts.initial, async () => {}],
       },
       data: {
         on: (type: string, handler: (ev: unknown) => void) => {

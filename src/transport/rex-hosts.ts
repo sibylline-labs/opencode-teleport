@@ -23,24 +23,61 @@ export function parseRexHostLabels(raw: unknown): string[] {
   });
 }
 
+/** One of the user's Rex hosts, as a picker shows it. */
+export interface RexHost {
+  readonly label: string;
+  readonly endpoint?: string;
+  /** Why it cannot take a session; absent when it can. */
+  readonly problem?: string;
+}
+
 /**
- * Refuses a host that `rex hosts check <label> --json` did not find reachable. The command exits 0 whatever it
- * finds, so only `status` says. A reachable host carries a `detail` only when its address now leads to another machine.
+ * Reads the entries of `rex hosts check --json`. The command exits 0 whatever it finds, so only `status` says. A
+ * reachable host carries a `detail` only when its address now leads to another machine.
  */
+export function parseRexHostChecks(raw: unknown): RexHost[] {
+  return hostEntries(raw, "rex hosts check --json").map((entry) => {
+    if (!isRecord(entry) || typeof entry["label"] !== "string") {
+      throw new TeleportError("transport_error", "rex hosts check --json printed a host without a label.");
+    }
+    const { label, endpoint } = entry;
+    const status = typeof entry["status"] === "string" ? entry["status"] : "no answer";
+    const detail = typeof entry["detail"] === "string" ? entry["detail"].trim() : "";
+    const problem =
+      status !== "reachable"
+        ? `cannot be reached: ${detail.length > 0 ? `${status} (${detail})` : status}`
+        : detail.length > 0
+          ? `may not be the machine you added: ${detail}`
+          : undefined;
+    return {
+      label,
+      ...(typeof endpoint === "string" ? { endpoint } : {}),
+      ...(problem !== undefined ? { problem } : {}),
+    };
+  });
+}
+
+/** Refuses a host that `rex hosts check` did not find usable. */
 export function assertRexHostUsable(raw: unknown, label: string): void {
-  const entry = hostEntries(raw, "rex hosts check --json").find((h) => isRecord(h) && h["label"] === label);
-  const status = isRecord(entry) && typeof entry["status"] === "string" ? entry["status"] : "no answer";
-  const detail = isRecord(entry) && typeof entry["detail"] === "string" ? entry["detail"].trim() : "";
-  if (status !== "reachable") {
-    const why = detail.length > 0 ? `${status} (${detail})` : status;
-    throw new TeleportError("transport_error", `Rex host '${label}' cannot be reached: ${why}. Nothing was sent.`);
-  }
-  if (detail.length > 0) {
-    throw new TeleportError(
-      "transport_error",
-      `Rex host '${label}' may not be the machine you added: ${detail}. Nothing was sent. Confirm the machine, then run 'rex hosts edit ${label}'.`,
-    );
-  }
+  const host = parseRexHostChecks(raw).find((h) => h.label === label);
+  if (host !== undefined && host.problem === undefined) return;
+  const problem = host?.problem ?? "cannot be reached: no answer";
+  const fix = problem.startsWith("may not") ? ` Confirm the machine, then run 'rex hosts edit ${label}'.` : "";
+  throw new TeleportError("transport_error", `Rex host '${label}' ${problem}. Nothing was sent.${fix}`);
+}
+
+/** How long a host may take to answer before a picker shows it as unreachable; a push gives it Rex's own limit. */
+const LIST_HOST_TIMEOUT = "1500ms";
+const LIST_TIMEOUT_MS = 2_500;
+
+/** Every Rex host with whether it answers, within a fixed time however slow Rex or a host is. */
+export async function listRexHosts(): Promise<RexHost[]> {
+  const args = ["--timeout", LIST_HOST_TIMEOUT, "hosts", "check", "--json"];
+  const timeout = AbortSignal.timeout(LIST_TIMEOUT_MS);
+  const late = new Promise<never>((_, reject) => {
+    timeout.addEventListener("abort", () => reject(new TeleportError("transport_error", "Rex did not answer in time.")), { once: true });
+  });
+  return parseRexHostChecks(await Promise.race([runRexJson(args, "Could not list Rex hosts", timeout), late]));
 }
 
 /**

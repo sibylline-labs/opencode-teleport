@@ -174,6 +174,7 @@ export class ByoRpcTransport implements TeleportTransport {
       branch: rpcOut["branch"],
       headSha: parseCommitSha(rpcOut["head_sha"], "rpc.status.head_sha"),
       dirtyCount: rpcOut["dirty_count"],
+      ...(typeof rpcOut["fingerprint"] === "string" ? { fingerprint: rpcOut["fingerprint"] } : {}),
       leases: rpcOut["leases"] as unknown as LeaseStoreDocument,
     };
   }

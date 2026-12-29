@@ -110,6 +110,7 @@ async function applyPulledBundle(params: {
     next: reclaimLocalLease(current, {
       sessionId: params.sessionId,
       leaseId: params.bundle.lease.lease_id,
+      filesRestored: !params.clean,
       nowIso: new Date().toISOString(),
     }),
     result: undefined,

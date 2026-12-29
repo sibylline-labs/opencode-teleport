@@ -96,6 +96,10 @@ The remote machine needs a running `opencode serve --service` that loads this pl
 
 Ctrl-C closes the tunnel and exits with status 130. An interrupted push gives the session back to this machine; if the remote had already accepted it, the next push needs `--force`. An interrupted pull can simply be run again.
 
+A push resets the directory on the host to the workspace you send. It is refused, before your local session is interrupted, when another teleported session is working there, or when the directory has uncommitted changes other than exactly the ones your last pull restored on this machine. `--force` overrides both. To recognise pulled-back files, the plugin on the host must be this version or newer; with an older one, the push is refused whenever there are uncommitted changes.
+
+`teleport offload --to devbox --remote-dir <path>` moves the active sessions of this worktree together (`--to` is short for `--rex-host`). They share the one directory on the host, as they share it here, and resume once all of them have arrived. Pull the first one back normally. If its files changed on the host, the others are refused as diverged: their files are already back, so fetch their transcripts with `teleport pull --clean --force --session <id>`.
+
 Set `TELEPORT_REX_HOST`, or `rexHost` in `.opencode-teleport.json`, for a default host to push to.
 
 ### 3. Use Inside OpenCode V2 (`/teleport`)
@@ -111,12 +115,15 @@ Add `@sibylline-labs/opencode-teleport` to `opencode.json` — zero `localServer
 
 The package exports both the server plugin (`.`) and native TUI plugin (`./tui`), so `/teleport` runs natively inside OpenCode's TUI with live progress toasts, interactive menus, and zero LLM turns burned:
 
-- `/teleport` — opens the interactive TUI action picker (push to Cloud, clean-checkout push, offload active local sessions, pull back, re-attach, status, sign in)
+- `/teleport` — opens the interactive TUI action picker (push to Cloud or a Rex host that answers, clean-checkout push, offload active local sessions, pull back, re-attach, status, sign in)
 - `/teleport cloud` — pushes this session + dirty workspace to Sibylline Cloud, auto-resumes if mid-turn, and attaches in Rex (or opens a copy/Dash dialog in vanilla OpenCode); add `--clean` for transcript-only on a clean `origin` checkout, `--bg` to stay in background, or `--pause` to hold idle
-- `/teleport offload` — batch-offloads active local sessions to Cloud in background
+- `/teleport <rex-host>` — pushes this session + dirty workspace to that [Rex host](#2b-teleport-to-a-rex-host), auto-resumes if mid-turn, and attaches in Rex; takes `--clean`, `--bg` and `--pause` too. The first push asks where the repository is on that host and remembers the answer; `--remote-dir` changes it
+- `/teleport offload` — batch-offloads active local sessions to Cloud in background; `--to <rex-host>` sends this repository's sessions to a Rex host instead
 - `/teleport pull` (alias: `/teleport local`) — pulls session + workspace back and refreshes the TUI transcript
 - `/teleport attach` — mints a fresh short-lived attach credential and opens the remote session
 - `/teleport status` — shows branch, dirty count, and active cloud/remote leases
+
+The OpenCode server looks up Rex hosts, so it needs the `rex` command: on its `PATH`, or because it was started from a Rex terminal. Without Rex, or when Rex does not answer within a few seconds, the picker shows the Cloud entries alone.
 
 For BYO remote `opencode serve` defaults over HTTP/Tailscale RPC, pass optional plugin options:
 
@@ -171,7 +178,7 @@ A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus
 |---|---|---|
 | `cloud` | `teleport cloud` / `--transport cloud` | Managed Sibylline Cloud sandboxes (`POST /v1/demeter/runs/teleport` and `/export`); zero remote server setup after `teleport login` |
 | `rpc` | `--transport rpc` | Remote `opencode serve` loads `@sibylline-labs/opencode-teleport`; transfers workspace + session over HTTP/HTTPS/Tailscale via `/api/rpc/opencode-teleport/*` |
-| `rex` | `--rex-host <label>` | Remote `opencode serve --service` loads the plugin on a [Rex](https://www.superlogical.com/rex) host; same RPC as `rpc`, through a `rex forward` tunnel opened for each command, with no URL, port or password to configure |
+| `rex` | `--rex-host <label>` / `--to <label>` | Remote `opencode serve --service` loads the plugin on a [Rex](https://www.superlogical.com/rex) host; same RPC as `rpc`, through a `rex forward` tunnel opened for each command, with no URL, port or password to configure |
 | `ssh` | `--ssh user@host` | Stock remote `opencode serve` without the plugin installed; materializes git workspace over SSH and transfers session over OpenCode HTTP API |
 | `local` | `--transport local` | Second `opencode serve` on the same machine or shared filesystem |
 

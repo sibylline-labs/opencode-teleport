@@ -3,12 +3,11 @@ import { formatModelRemap, type LeaseStoreDocument, type ModelRemapInfo } from "
 import type { ParsedSlashArgs } from "./commands";
 import { TeleportRpc } from "./rpc";
 import { runLoginFlow } from "./tui-attach";
-import {
-  buildDashRunUrl, buildSelfAttachCommand, copyTextToClipboard, openAttachedInRex,
-  openExternalUrl, resolveRexBinary, type AttachHandoffTarget,
-} from "./tui-handoff";
+import { resolveRexBinary } from "./tui-handoff";
+import { presentPostPushHandoff, type PushRpcOut } from "./tui-post-push";
 import type { ProgressController } from "./tui-progress";
 import { resyncSessionAfterPull } from "./tui-reopen";
+import type { RexDirectories } from "./tui-rex";
 
 export { resyncSessionAfterPull };
 
@@ -30,21 +29,6 @@ export interface SessionsSnapshot {
   }>;
 }
 
-interface PushRpcOut {
-  readonly session_id: string;
-  readonly run_id?: string;
-  readonly lease_id: string;
-  readonly branch: string;
-  readonly head_sha: string;
-  readonly remote_url: string;
-  readonly remote_directory: string;
-  readonly transport: string;
-  readonly attach_command: readonly string[];
-  readonly resumed: boolean;
-  readonly clean: boolean;
-  readonly bus?: string;
-}
-
 interface PullRpcOut {
   readonly session_id: string;
   readonly run_id?: string;
@@ -63,6 +47,7 @@ export interface TuiTeleportCallbacks {
   readonly updateProgress?: ProgressController["update"];
   readonly clearProgress?: ProgressController["clear"];
   readonly markPullStarting?: (sessionId?: string) => void;
+  readonly rexDirectories?: RexDirectories;
   readonly restorePulledSession?: (sessionId: string, opts?: { readonly focus?: boolean }) => Promise<void>;
 }
 
@@ -89,61 +74,6 @@ export function resolveActiveSession(context: Plugin.Context): {
   return { sessionId, location };
 }
 
-async function presentPostPushHandoff(
-  context: Plugin.Context,
-  target: AttachHandoffTarget,
-  res: PushRpcOut,
-  background: boolean,
-): Promise<void> {
-  const modeTag = res.clean ? " (clean checkout)" : "";
-  const resumeTag = res.resumed ? " · resumed" : "";
-  if (background) {
-    context.ui.toast.show({
-      title: "Teleported to Cloud",
-      message: `${res.run_id ? `run ${res.run_id.slice(-8)}` : res.remote_url}${modeTag}${resumeTag}`,
-      variant: "success",
-      duration: 6000,
-    });
-    return;
-  }
-
-  if (resolveRexBinary() !== null) {
-    const rex = await openAttachedInRex(target);
-    if (rex.opened) {
-      context.ui.toast.show({
-        title: "Teleported & Attached in Rex",
-        message: `${res.run_id ? `run ${res.run_id.slice(-8)}` : res.remote_url}${modeTag}${resumeTag}`,
-        variant: "success",
-        duration: 5000,
-      });
-      return;
-    }
-  }
-
-  const copyCmd = buildSelfAttachCommand(target).join(" ");
-  const choice = await context.ui.dialog.select<"copy" | "dash" | "bg">({
-    title: `Teleported${modeTag}${resumeTag}`,
-    options: [
-      { title: "Copy attach command", value: "copy", description: copyCmd },
-      ...(res.run_id !== undefined
-        ? [{ title: "Open run in Dash", value: "dash" as const, description: buildDashRunUrl(res.run_id, target.cloudApiUrl) }]
-        : []),
-      { title: "Keep running in background", value: "bg", description: "Pull back anytime with /teleport pull" },
-    ],
-  });
-  if (choice === "copy") {
-    const ok = await copyTextToClipboard(copyCmd);
-    context.ui.toast.show({
-      title: "Teleport",
-      message: ok ? "Attach command copied to clipboard." : copyCmd,
-      variant: ok ? "success" : "info",
-      duration: 6000,
-    });
-  } else if (choice === "dash" && res.run_id !== undefined) {
-    await openExternalUrl(buildDashRunUrl(res.run_id, target.cloudApiUrl));
-  }
-}
-
 export async function runPushAction(
   context: Plugin.Context,
   parsed: ParsedSlashArgs,
@@ -156,11 +86,13 @@ export async function runPushAction(
   }
   const rpc = context.client.rpc(TeleportRpc);
   const callOpts = location !== undefined ? { location } : undefined;
+  const target = parsed.rexHost ?? "Cloud";
   cb.beginProgress?.({
     operation: "push",
     sessionId,
     stage: "starting",
-    message: parsed.clean ? "Starting clean Cloud teleport…" : "Starting Cloud teleport…",
+    message: parsed.clean ? `Starting clean ${target} teleport…` : `Starting ${target} teleport…`,
+    target,
   });
   try {
     const res = (await rpc.push(
@@ -175,15 +107,19 @@ export async function runPushAction(
         ...(parsed.cloudUrl !== undefined ? { cloud_url: parsed.cloudUrl } : {}),
         ...(parsed.sshHost !== undefined ? { ssh_host: parsed.sshHost } : {}),
         ...(parsed.transport !== undefined ? { transport: parsed.transport } : {}),
+        ...(parsed.rexHost !== undefined ? { rex_host: parsed.rexHost } : {}),
       },
       callOpts,
     )) as PushRpcOut;
+    if (parsed.rexHost !== undefined && parsed.remoteDir !== undefined) {
+      cb.rexDirectories?.set(parsed.rexHost, location?.directory ?? "", parsed.remoteDir);
+    }
     const snap = (await rpc.sessions({ current_session_id: sessionId }, callOpts).catch(() => null)) as SessionsSnapshot | null;
     if (snap !== null) cb.syncLeases(snap.leases);
     if (!parsed.background && resolveRexBinary() !== null) {
       cb.updateProgress?.({
         stage: "attaching",
-        message: "Opening Cloud pane in Rex…",
+        message: `Opening ${target} pane in Rex…`,
         ...(res.run_id !== undefined ? { runId: res.run_id } : {}),
       });
     } else {
@@ -248,7 +184,7 @@ export async function runPullAction(
     operation: "pull",
     ...(sessionId !== undefined ? { sessionId } : {}),
     stage: "exporting",
-    message: "Pulling session back from Cloud…",
+    message: "Pulling session back…",
   });
   try {
     const res = (await rpc.pull(

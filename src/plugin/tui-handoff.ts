@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findRex } from "../transport/index";
 
 export interface AttachHandoffTarget {
   readonly sessionId: string;
@@ -14,12 +13,14 @@ export interface AttachHandoffTarget {
 /** Finds the `rex` binary when running inside a live Rex multiplexer session. */
 export function resolveRexBinary(env: Record<string, string | undefined> = process.env): string | null {
   if (!env["REX_SERVER"] && !env["REX_BLOCK"] && !env["REX_SESSION"]) return null;
-  const binDir = env["REX_BIN_DIR"]?.trim();
-  if (binDir !== undefined && binDir.length > 0) {
-    const candidate = join(binDir, "rex");
-    if (existsSync(candidate)) return candidate;
-  }
-  return Bun.which("rex", { PATH: env["PATH"] ?? "" });
+  return findRex(env);
+}
+
+const REX_URL_PREFIX = "rex://";
+
+/** The Rex host a lease or push result names, or null for any other remote. */
+export function rexHostOf(remoteUrl: string | undefined): string | null {
+  return remoteUrl?.startsWith(REX_URL_PREFIX) === true ? decodeURIComponent(remoteUrl.slice(REX_URL_PREFIX.length)) : null;
 }
 
 /**
@@ -68,7 +69,7 @@ export function buildRexAttachArgs(
     args.push("-S", rexServer);
   }
   const shortId = target.runId !== undefined ? target.runId.slice(-6) : target.sessionId.slice(-6);
-  args.push("run", "--label", `cloud · ${shortId}`);
+  args.push("run", "--label", `${rexHostOf(target.remoteUrl) ?? "cloud"} · ${shortId}`);
   if (target.directory !== undefined && target.directory.length > 0) {
     args.push("-c", target.directory);
   }

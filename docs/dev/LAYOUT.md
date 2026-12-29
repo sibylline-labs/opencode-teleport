@@ -58,10 +58,10 @@ src/
     byo-rpc.ts                # HTTP/HTTPS/Tailscale OpenCode V2 Plugin RPC transport
     byo-ssh.ts                # SSH + remote opencode serve transport
     byo-rex.ts                # byo-rpc over a Rex tunnel, one tunnel per call
-    rex-cli.ts                # Argv-only `rex` runner and error text
-    rex-hosts.ts              # Host label lookup and reachability check
+    rex-cli.ts                # Finds `rex`; argv-only runner and error text
+    rex-hosts.ts              # Host label lookup, reachability check and time-limited host list
     rex-service.ts            # Remote service.json copy and validation
-    rex-tunnel.ts             # Rex session + forward lifecycle, readiness, SIGINT/SIGTERM
+    rex-tunnel.ts             # Rex session + forward lifecycle, readiness, SIGINT/SIGTERM/SIGHUP
     cloud-credentials.ts      # Host-bound 0600 credential store & Bearer header builder
     cloud-auth.ts             # RFC-8628 device authorization flow (/v1/device/*)
     cloud-protocol.ts         # Cloud error mapping, github.com remote guard, reply parsers
@@ -76,18 +76,23 @@ src/
     pull.ts                   # Pull orchestrator (worktree-preserving on clean leases)
     pull-model.ts             # Post-import local model lookup, provider remap & fallback warnings
     pull-target.ts            # Pull target, handed-off lease lookup & transport builder
+    rex-batch.ts              # One readiness check and deferred resumes for a batch to a Rex host
     offload.ts                # Multi-session batch offload & on-demand attach resolution
     status.ts
   plugin/                     # Plane 6: OpenCode V2 plugin (server + RPC + native ./tui)
     index.ts
     rpc.ts                    # Exported via "./rpc" (Rpc.define contract & progress events)
+    rpc-rex.ts                # Rex host list & directory status shapes of the RPC contract
     commands.ts               # /teleport slash argument parser & local server resolver
     server.ts                 # Plugin.define server setup (prompt lease guard, TeleportRpc)
-    server-handlers.ts        # Server RPC handlers for push, pull, sessions, offload, login
+    server-handlers.ts        # Server RPC handlers for push, pull, sessions, Rex hosts, offload, login
     tui.ts                    # Exported via "./tui" (native TUI keymap slash & palette plugin)
     tui-actions.ts            # TUI push/pull actions with auth & clean-checkout recovery dialogs
     tui-attach.ts             # TUI cloud login & attach actions
-    tui-menu.ts               # TUI interactive /teleport menu & multi-session offload picker
+    tui-menu.ts               # TUI /teleport dispatch & interactive menu
+    tui-offload.ts            # TUI multi-session offload picker
+    tui-post-push.ts          # Attach, copy or background after a push
+    tui-rex.ts                # Rex host list, name lookup & remembered remote directories
     tui-handoff.ts            # Secret-free Rex handoff, clipboard copy, Dash link opener
     tui-slot.ts               # Optional prompt.footer.status cloud lease badge
   cli/                        # Plane 7: Standalone teleport CLI

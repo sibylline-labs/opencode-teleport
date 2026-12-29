@@ -80,13 +80,14 @@ async function waitUntilAnswering(url: string, label: string, signal: AbortSigna
   );
 }
 
-/** Turns the first SIGINT or SIGTERM into an abort. A second one ends the process as if nothing listened. */
+/** Turns the first SIGINT, SIGTERM or SIGHUP (its terminal was closed) into an abort. A second one ends the process as if nothing listened. */
 function abortOnSignal(op: AbortController): () => void {
   const onInt = (): void => abort(new TeleportError("interrupted", "Interrupted. The Rex tunnel was closed."));
   const onTerm = (): void => abort(new TeleportError("terminated", "Terminated. The Rex tunnel was closed."));
   const dispose = (): void => {
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
+    process.off("SIGHUP", onTerm);
   };
   const abort = (reason: TeleportError): void => {
     dispose();
@@ -94,13 +95,14 @@ function abortOnSignal(op: AbortController): () => void {
   };
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
+  process.on("SIGHUP", onTerm);
   return dispose;
 }
 
 /**
  * Runs `fn` against the opencode server on Rex host `host`. The host is checked first, then everything happens in a
  * Rex session made for this call (`cp` and `forward` need one, and a host may have none). The tunnel and that
- * session are gone when this settles, whether by success, an error, SIGINT or SIGTERM.
+ * session are gone when this settles, whether by success, an error, SIGINT, SIGTERM or SIGHUP.
  */
 export async function withRexServer<T>(host: string, fn: (server: RexServer) => Promise<T>): Promise<T> {
   const op = new AbortController();

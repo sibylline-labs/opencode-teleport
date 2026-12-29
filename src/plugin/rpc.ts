@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc";
+import { REX_HOSTS_METHOD, STATUS_OUTPUT } from "./rpc-rex";
 
 export const TELEPORT_RPC_ID = "opencode-teleport" as const;
 
@@ -66,26 +67,17 @@ export const TeleportRpc = Rpc.define({
     },
     status: {
       input: { type: "object", properties: {}, additionalProperties: false },
-      output: {
-        type: "object",
-        properties: {
-          directory: { type: "string" },
-          branch: { type: "string" },
-          head_sha: { type: "string" },
-          dirty_count: { type: "number" },
-          leases: { type: "object" },
-        },
-        required: ["directory", "branch", "head_sha", "dirty_count", "leases"],
-        additionalProperties: false,
-      },
+      output: STATUS_OUTPUT,
       errors: { teleport_error: TELEPORT_ERROR_SCHEMA },
     },
+    rex_hosts: REX_HOSTS_METHOD,
     push: {
       input: {
         type: "object",
         properties: {
           session_id: { type: "string" },
           invoked_as: { type: "string" },
+          rex_host: { type: "string" },
           clean: { type: "boolean" },
           resume: { type: "boolean" },
           force: { type: "boolean" },
@@ -209,6 +201,8 @@ export const TeleportRpc = Rpc.define({
         type: "object",
         properties: {
           session_ids: { type: "array", items: { type: "string" } },
+          rex_host: { type: "string" },
+          remote_dir: { type: "string" },
           clean: { type: "boolean" },
           resume: { type: "boolean" },
           force: { type: "boolean" },

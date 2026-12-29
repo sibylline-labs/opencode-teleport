@@ -1,22 +1,34 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { TeleportError } from "../core/index";
 
 export type RexProcess = Bun.Subprocess<"ignore", "pipe", "pipe">;
 
 const MAX_REX_MESSAGE = 400;
 
+/** The `rex` binary: on PATH, or in the REX_BIN_DIR that a server started from a Rex pane inherits without the PATH. */
+export function findRex(env: Record<string, string | undefined> = process.env): string | null {
+  const onPath = Bun.which("rex", { PATH: env["PATH"] ?? "" });
+  if (onPath !== null) return onPath;
+  const binDir = env["REX_BIN_DIR"]?.trim() ?? "";
+  const bundled = join(binDir, "rex");
+  return binDir.length > 0 && existsSync(bundled) ? bundled : null;
+}
+
 /** Starts `rex` with an argv array; `signal` ends it. */
 export function spawnRex(args: readonly string[], signal?: AbortSignal): RexProcess {
   signal?.throwIfAborted();
-  try {
-    return Bun.spawn(["rex", ...args], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      ...(signal !== undefined ? { signal } : {}),
-    });
-  } catch {
+  const rex = findRex();
+  if (rex === null) {
     throw new TeleportError("config_missing", "The rex transport needs the rex CLI, and rex is not on PATH.");
   }
+  return Bun.spawn([rex, ...args], {
+    env: process.env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(signal !== undefined ? { signal } : {}),
+  });
 }
 
 /** Rex's own words for a failure: its error, without the usage text, on one line. */

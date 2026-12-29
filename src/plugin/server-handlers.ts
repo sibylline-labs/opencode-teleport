@@ -1,4 +1,4 @@
-import { parseRunId, parseSessionId, TeleportError } from "../core/index";
+import { parseRunId, parseSessionId, TeleportError, toSafeErrorSummary } from "../core/index";
 import {
   listOffloadableSessions,
   teleportOffload,
@@ -8,9 +8,12 @@ import {
 } from "../engine/index";
 import { inspectRepo, readLeaseStore } from "../git/index";
 import {
+  listRexHosts,
   loginToCloud,
   normalizeCloudApiUrl,
   readCloudCredentialSummary,
+  type RemoteTarget,
+  type RexHost,
   type TransportKind,
 } from "../transport/index";
 import { resolvePluginLocalServer, type TeleportPluginOptions } from "./commands";
@@ -55,23 +58,28 @@ export async function handlePushRpc(rawInput: unknown, rt: HandlerRuntime): Prom
   const transport: TransportKind = isCloud
     ? "cloud"
     : (explicitTransport ?? rt.options.defaultTransport ?? (sshHost !== undefined ? "ssh" : "rpc"));
-  if (!isCloud && (remoteUrl === undefined || remoteDir === undefined)) {
+  const rexHost = asString(input["rex_host"]);
+  if (rexHost === undefined && !isCloud && (remoteUrl === undefined || remoteDir === undefined)) {
     throw new TeleportError("config_missing", "Pass --remote <url> --remote-dir <path> or use /teleport cloud.");
   }
   const remotePassword = rt.options.defaultRemotePassword ?? process.env["TELEPORT_REMOTE_PASSWORD"];
+  const remote: RemoteTarget =
+    rexHost !== undefined
+      ? { url: "", directory: asString(input["remote_dir"]) ?? "", transport: "rex", rexHost }
+      : isCloud
+        ? { url: cloudApiUrl, directory: "", transport: "cloud", cloudApiUrl }
+        : {
+            url: remoteUrl!,
+            directory: remoteDir!,
+            transport,
+            ...(remotePassword !== undefined ? { password: remotePassword } : {}),
+            ...(sshHost !== undefined ? { sshHost } : {}),
+          };
   const res = await teleportPush({
     sessionId,
     localDir: rt.directory,
     localServer,
-    remote: isCloud
-      ? { url: cloudApiUrl, directory: "", transport: "cloud", cloudApiUrl }
-      : {
-          url: remoteUrl!,
-          directory: remoteDir!,
-          transport,
-          ...(remotePassword !== undefined ? { password: remotePassword } : {}),
-          ...(sshHost !== undefined ? { sshHost } : {}),
-        },
+    remote,
     clean: input["clean"] === true,
     resume: input["resume"] !== false,
     force: input["force"] === true,
@@ -97,13 +105,24 @@ export async function handlePushRpc(rawInput: unknown, rt: HandlerRuntime): Prom
   };
 }
 
+/** True when the session to pull is on a Rex host, which its lease names in full. */
+async function isOnRexHost(directory: string, sessionId: string | undefined): Promise<boolean> {
+  const leases = Object.values(readLeaseStore((await inspectRepo(directory)).gitDir).sessions);
+  const away = leases.filter((l) => l.state === "handed_off" && (sessionId === undefined || l.session_id === sessionId));
+  return away.length === 1 && away[0]?.remote?.transport === "rex";
+}
+
 export async function handlePullRpc(rawInput: unknown, rt: HandlerRuntime): Promise<Record<string, unknown>> {
   const input = rawInput as Record<string, unknown>;
   const localServer = resolvePluginLocalServer(rt.options);
   const sessionId = asString(input["session_id"]);
   const runId = asString(input["run_id"]);
-  const remoteUrl = asString(input["remote_url"]) ?? rt.options.defaultRemoteUrl ?? process.env["TELEPORT_REMOTE_URL"];
-  const remoteDir = asString(input["remote_dir"]) ?? rt.options.defaultRemoteDir ?? process.env["TELEPORT_REMOTE_DIR"];
+  // The configured default remote is some other server, so it must not redirect a pull from a Rex host.
+  const useDefaults = !(await isOnRexHost(rt.directory, sessionId));
+  const remoteUrl =
+    asString(input["remote_url"]) ?? (useDefaults ? (rt.options.defaultRemoteUrl ?? process.env["TELEPORT_REMOTE_URL"]) : undefined);
+  const remoteDir =
+    asString(input["remote_dir"]) ?? (useDefaults ? (rt.options.defaultRemoteDir ?? process.env["TELEPORT_REMOTE_DIR"]) : undefined);
   const sshHost = asString(input["ssh_host"]) ?? rt.options.defaultRemoteSsh ?? process.env["TELEPORT_SSH"];
   const explicitTransport = asTransportKind(input["transport"]);
   const cloudUrl = asString(input["cloud_url"]);
@@ -159,6 +178,14 @@ export async function handlePullRpc(rawInput: unknown, rt: HandlerRuntime): Prom
   };
 }
 
+export async function handleRexHostsRpc(): Promise<{ readonly hosts: readonly RexHost[]; readonly error?: string }> {
+  try {
+    return { hosts: await listRexHosts() };
+  } catch (err) {
+    return { hosts: [], error: toSafeErrorSummary(err).message };
+  }
+}
+
 export async function handleSessionsRpc(rawInput: unknown, rt: HandlerRuntime): Promise<Record<string, unknown>> {
   const input = rawInput as Record<string, unknown>;
   const currentSessionId = asString(input["current_session_id"]);
@@ -197,11 +224,13 @@ export async function handleOffloadRpc(rawInput: unknown, rt: HandlerRuntime): P
     : [];
   const localServer = resolvePluginLocalServer(rt.options);
   const cloudApiUrl = normalizeCloudApiUrl(asString(input["cloud_url"]) ?? rt.defaultCloudApiUrl);
+  const rexHost = asString(input["rex_host"]);
   const out = await teleportOffload({
     sessionIds: rawIds,
     localDir: rt.directory,
     localServer,
     cloudApiUrl,
+    ...(rexHost !== undefined ? { rex: { host: rexHost, directory: asString(input["remote_dir"]) ?? "" } } : {}),
     clean: input["clean"] === true,
     resume: input["resume"] !== false,
     force: input["force"] === true,

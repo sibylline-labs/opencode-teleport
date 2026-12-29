@@ -40,6 +40,17 @@ describe("CLI argument parsing, alias normalization, and fail-closed config", ()
     expect(parseSlashTeleportArgs("local").action).toBe("pull");
   });
 
+  // admits: algorithmic: the first word is a subcommand or a host, so a wrong branch here sends a session to the wrong place
+  test("/teleport reads an unknown first word or --to as a Rex host, and refuses two destinations", () => {
+    expect(parseSlashTeleportArgs("DevBox --bg --clean")).toMatchObject({ action: "push", rexHost: "DevBox", background: true, clean: true });
+    expect(parseSlashTeleportArgs('push --to "my mac" --remote-dir /app')).toMatchObject({ rexHost: "my mac", remoteDir: "/app" });
+    expect(parseSlashTeleportArgs("offload --to devbox --all")).toMatchObject({ action: "offload", rexHost: "devbox", all: true });
+    expect(parseSlashTeleportArgs("cloud").rexHost).toBeUndefined();
+    for (const refused of ["--bg", "cloud --to devbox", "devbox --remote http://box:1", "pull --to devbox"]) {
+      expect(() => parseSlashTeleportArgs(refused)).toThrow();
+    }
+  });
+
   // admits: algorithmic: ensures missing required server/remote config fails closed with exit code 2 and never synthesizes defaults
   test("fails closed on missing config and outputs dry-run attach command cleanly", async () => {
     const bareArgs = parseCliArgs(["push", "--session", "ses_0123456789abcdef"]);

@@ -27,7 +27,7 @@ COMMANDS
   push            Push live session + dirty git workspace to a remote server or cloud
   pull [runId]    Pull session + git workspace back (by cloud run ID or --session)
   attach [runId]  Attach local OpenCode V2 client to a cloud run or remote session
-  offload         Batch-offload active local sessions to Sibylline Cloud in background
+  offload         Batch-offload active local sessions to Sibylline Cloud or a Rex host in background
   status          Show local git state and .git/teleport-leases.json status
 
 FLAGS
@@ -42,7 +42,7 @@ FLAGS
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --device <name>                     Device label shown during 'teleport login'
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --to, --rex-host <label>            Rex host to reach through a tunnel (selects the rex transport)
   --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push/pull on clean origin branch (skip dirty files)
@@ -127,7 +127,7 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --to, --rex-host <label>            Rex host to reach through a tunnel (selects the rex transport)
   --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --clean, --session-only             Import transcript only without modifying local working tree
   --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
@@ -150,7 +150,7 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --to, --rex-host <label>            Rex host to reach through a tunnel (selects the rex transport)
   --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push on clean origin branch
@@ -177,7 +177,7 @@ FLAGS
   --remote-dir <path>                 Remote repository directory (or TELEPORT_REMOTE_DIR)
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --rex-host <label>                  Rex host to reach through a tunnel (selects the rex transport)
+  --to, --rex-host <label>            Rex host to reach through a tunnel (selects the rex transport)
   --transport <cloud|local|rex|rpc|ssh>  Explicit transport adapter
   --clean, --session-only             Import transcript only without touching local git worktree
   --pause, --no-resume                Keep local session idle instead of auto-resuming an interrupted turn
@@ -203,7 +203,7 @@ FLAGS
   --json                              Emit machine-readable JSON output
   --help, -h                          Show help for attach`,
 
-  offload: `teleport offload — Batch-offload active local sessions to Sibylline Cloud in background
+  offload: `teleport offload — Batch-offload active local sessions to Sibylline Cloud or a Rex host in background
 
 USAGE
   teleport offload [--all-active | --session <ses_id> ...] [flags]
@@ -211,6 +211,8 @@ USAGE
 FLAGS
   --session, -s <ses_id>       Session ID to offload (repeatable; defaults to other active sessions)
   --all, --all-active          Include all active sessions (including current)
+  --to, --rex-host <label>     Offload to this Rex host instead of Cloud (this worktree's sessions only)
+  --remote-dir <path>          Repository directory on the Rex host (or TELEPORT_REMOTE_DIR)
   --clean, --session-only      Clone clean origin branch + transcript only (skip dirty local files)
   --pause, --no-resume         Do not auto-resume active turns on the remote host
   --dir, -d <path>             Local repository directory (default: cwd)

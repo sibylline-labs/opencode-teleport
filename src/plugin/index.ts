@@ -1,5 +1,4 @@
 export {
-  executeSlashTeleport,
   parsePluginOptions,
   parseSlashTeleportArgs,
   resolvePluginLocalServer,

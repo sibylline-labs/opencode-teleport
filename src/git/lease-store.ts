@@ -16,6 +16,7 @@ import {
   createEmptyLeaseStore,
   LEASE_STORE_VERSION,
   TeleportError,
+  type LeaseId,
   type LeaseStoreDocument,
   type SessionLeaseRecord,
 } from "../core/index";
@@ -63,6 +64,11 @@ export function readLeaseStore(gitDir: string): LeaseStoreDocument {
 
 export function readSessionLease(gitDir: string, sessionId: string): SessionLeaseRecord | undefined {
   return readLeaseStore(gitDir).sessions[sessionId];
+}
+
+/** Remote releases whose files a pull has restored in this repository. */
+export function returnedLeaseIds(gitDir: string): ReadonlySet<LeaseId> {
+  return new Set(Object.values(readLeaseStore(gitDir).sessions).flatMap((l) => l.returned_lease_id ?? []));
 }
 
 function writeLeaseStoreAtomic(gitDir: string, doc: LeaseStoreDocument): void {

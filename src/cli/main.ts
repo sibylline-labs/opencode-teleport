@@ -200,6 +200,9 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         localDir,
         localServer,
         cloudApiUrl,
+        ...(args.rexHost !== undefined
+          ? { rex: { host: args.rexHost, directory: resolveRemoteTarget(args, localDir, env).directory ?? "" } }
+          : {}),
         clean: args.clean,
         resume: !args.pause,
         force: args.force,
