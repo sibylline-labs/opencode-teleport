@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { TeleportError, type SessionId, type TeleportBundleV1 } from "../core/index";
 import { OpenCodeServerClient } from "../opencode/index";
 import { ByoRpcTransport } from "./byo-rpc";
+import { parseRexHostsList, type RexHostEntry, type RexHostsResult } from "./rex-hosts";
 import type {
   PullBundleOptions,
   PushBundleOptions,
@@ -14,49 +15,11 @@ import type {
   TeleportTransport,
 } from "./types";
 
+export type { RexHostEntry, RexHostsResult };
+export { parseRexHostsList };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export interface RexHostEntry {
-  readonly label: string;
-  readonly endpoint: string;
-  readonly this_machine?: boolean;
-  readonly reached?: boolean;
-}
-
-export interface RexHostsResult {
-  readonly home: RexHostEntry;
-  readonly hosts: readonly RexHostEntry[];
-  readonly warnings: readonly string[];
-}
-
-export function parseRexHostsList(raw: unknown): RexHostsResult {
-  if (!isRecord(raw)) throw new TeleportError("transport_error", "rex hosts list --json returned non-object.");
-  const home = raw["home"];
-  const hosts = raw["hosts"];
-  if (!isRecord(home) || typeof home["endpoint"] !== "string") {
-    throw new TeleportError("transport_error", "rex hosts list --json: missing home.endpoint.");
-  }
-  if (!Array.isArray(hosts)) {
-    throw new TeleportError("transport_error", "rex hosts list --json: hosts is not an array.");
-  }
-  const parsedHosts: RexHostEntry[] = hosts.map((h, i) => {
-    if (!isRecord(h) || typeof h["label"] !== "string" || typeof h["endpoint"] !== "string") {
-      throw new TeleportError("transport_error", `rex hosts list --json: host[${i}] missing label or endpoint.`);
-    }
-    return {
-      label: h["label"],
-      endpoint: h["endpoint"],
-      ...(typeof h["this_machine"] === "boolean" ? { this_machine: h["this_machine"] } : {}),
-      ...(typeof h["reached"] === "boolean" ? { reached: h["reached"] } : {}),
-    };
-  });
-  return {
-    home: { label: typeof home["label"] === "string" ? home["label"] : "", endpoint: home["endpoint"] },
-    hosts: parsedHosts,
-    warnings: Array.isArray(raw["warnings"]) ? (raw["warnings"] as string[]) : [],
-  };
 }
 
 interface RemoteServiceJson {
@@ -110,6 +73,8 @@ export interface ByoRexTransportOptions {
   readonly listHostsFn?: () => Promise<unknown>;
   readonly readRemoteServiceFn?: (host: string) => Promise<unknown>;
   readonly allocPortFn?: () => Promise<number>;
+  readonly waitForTunnelFn?: (tunnelUrl: string) => Promise<void>;
+  readonly signalSetupFn?: (cleanup: () => void) => () => void;
   readonly rpcTransportFactory?: (tunnelUrl: string, password: string | undefined, directory: string) => ByoRpcTransport;
 }
 
@@ -174,7 +139,17 @@ export class ByoRexTransport implements TeleportTransport {
 
   private async probeHost(): Promise<void> {
     if (this.options.hostProbe) return this.options.hostProbe(this.rexHost);
-    const proc = Bun.spawn(["rex", "-S", this.rexHost, "whoami"], { stdout: "pipe", stderr: "pipe" });
+    // Validate label against known hosts (skip for raw addresses containing ":")
+    if (!this.rexHost.includes(":")) {
+      const hostsRaw = await this.listHosts();
+      const { hosts } = parseRexHostsList(hostsRaw);
+      const known = hosts.map((h) => h.label);
+      if (!known.includes(this.rexHost)) {
+        const list = known.length > 0 ? known.join(", ") : "(none)";
+        throw new TeleportError("transport_error", `Rex host '${this.rexHost}' not found. Known hosts: ${list}`);
+      }
+    }
+    const proc = Bun.spawn(["rex", "hosts", "check", this.rexHost, "--json"], { stdout: "pipe", stderr: "pipe" });
     const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
     if (code !== 0) {
       throw new TeleportError(
@@ -193,6 +168,20 @@ export class ByoRexTransport implements TeleportTransport {
     return { kill: () => { try { proc.kill(); } catch { /* ignore */ } } };
   }
 
+  private async pollTunnelReady(tunnelUrl: string): Promise<void> {
+    if (this.options.waitForTunnelFn) return this.options.waitForTunnelFn(tunnelUrl);
+    const sleep = this.options.sleepFn ?? ((ms: number) => Bun.sleep(ms));
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`${tunnelUrl}/health`, { signal: AbortSignal.timeout(500) });
+        if (res.status < 500) return;
+      } catch { /* not ready yet */ }
+      await sleep(50);
+    }
+    throw new TeleportError("transport_error", `Tunnel at ${tunnelUrl} did not become ready within 4s.`);
+  }
+
   private async withTunnel<T>(
     fn: (tunnelUrl: string, password: string | undefined) => Promise<T>,
   ): Promise<T> {
@@ -202,13 +191,20 @@ export class ByoRexTransport implements TeleportTransport {
     const allocPort = this.options.allocPortFn ?? allocateLocalPort;
     const localPort = await allocPort();
     const tunnel = this.spawnTunnel(localPort, remotePort);
-    const sleep = this.options.sleepFn ?? ((ms: number) => Bun.sleep(ms));
-    // Brief wait for the tunnel listener to be ready before the first RPC call
-    await sleep(150);
+    const tunnelUrl = `http://127.0.0.1:${localPort}`;
+    const signalSetup = this.options.signalSetupFn ?? ((cleanup: () => void) => {
+      process.on("SIGINT", cleanup);
+      process.on("SIGTERM", cleanup);
+      return () => { process.off("SIGINT", cleanup); process.off("SIGTERM", cleanup); };
+    });
+    const cleanup = (): void => { try { tunnel.kill(); } catch { /* ignore */ } };
+    const removeSignalHandlers = signalSetup(cleanup);
     try {
-      return await fn(`http://127.0.0.1:${localPort}`, service.password);
+      await this.pollTunnelReady(tunnelUrl);
+      return await fn(tunnelUrl, service.password);
     } finally {
       try { tunnel.kill(); } catch { /* ignore */ }
+      try { removeSignalHandlers(); } catch { /* ignore */ }
     }
   }
 
@@ -227,11 +223,13 @@ export class ByoRexTransport implements TeleportTransport {
   }
 
   async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {
+    if (this.target.directory.trim().length === 0) {
+      throw new TeleportError("config_missing", "Rex push requires --remote-dir <path>.");
+    }
     return this.withTunnel(async (tunnelUrl, password) => {
       const rpc = this.makeRpcTransport(tunnelUrl, password);
       const result = await rpc.pushBundle(bundle, options);
-      const rexResult: PushBundleResult = { ...result, transport: "rex" };
-      return rexResult;
+      return { ...result, transport: "rex" };
     });
   }
 

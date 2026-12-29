@@ -27,13 +27,8 @@ export {
   TELEPORT_RPC_ID,
   type ByoRpcTransportOptions,
 } from "./byo-rpc";
-export {
-  ByoRexTransport,
-  parseRexHostsList,
-  type ByoRexTransportOptions,
-  type RexHostEntry,
-  type RexHostsResult,
-} from "./byo-rex";
+export { ByoRexTransport, type ByoRexTransportOptions } from "./byo-rex";
+export { parseRexHostsList, type RexHostEntry, type RexHostsResult } from "./rex-hosts";
 export { ByoSshTransport } from "./byo-ssh";
 export {
   DEVICE_CODE_GRANT_TYPE,
