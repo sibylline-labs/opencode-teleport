@@ -31,7 +31,7 @@ export function parsePluginOptions(raw: Record<string, unknown>): TeleportPlugin
       : undefined;
   const transportRaw = typeof raw["defaultTransport"] === "string" ? raw["defaultTransport"] : undefined;
   const defaultTransport: TransportKind | undefined =
-    transportRaw === "local" || transportRaw === "rpc" || transportRaw === "ssh" || transportRaw === "rex" || transportRaw === "cloud"
+    transportRaw === "local" || transportRaw === "rpc" || transportRaw === "ssh" || transportRaw === "cloud"
       ? transportRaw
       : undefined;
 
