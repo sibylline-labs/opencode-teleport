@@ -42,7 +42,8 @@ FLAGS
   --url, --cloud-url <url>            Sibylline Cloud API URL (default: https://api.sibylline.group)
   --device <name>                     Device label shown during 'teleport login'
   --ssh <user@host>                   SSH host for stock remote opencode serve transport
-  --transport <cloud|local|rpc|ssh>   Explicit transport adapter
+  --rex-host <label>                  Rex host label for zero-config tunnel (auto-selects rex transport)
+  --transport <cloud|local|rex|rpc|ssh>   Explicit transport adapter
   --max-untracked-bytes <n>           Override max untracked archive byte cap (default: 10 MiB)
   --clean, --session-only             Transcript-only push/pull on clean origin branch (skip dirty files)
   --bg, --detach, --no-attach         Skip auto-attach after push/cloud

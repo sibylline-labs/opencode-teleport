@@ -8,7 +8,7 @@ import type {
   TeleportLimits,
 } from "../core/index";
 
-export type TransportKind = "local" | "rpc" | "ssh" | "cloud";
+export type TransportKind = "local" | "rpc" | "ssh" | "rex" | "cloud";
 
 export interface RemoteTarget {
   readonly url: string;
@@ -17,6 +17,7 @@ export interface RemoteTarget {
   readonly username?: string;
   readonly transport: TransportKind;
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly runId?: RunId;
   readonly cloudApiUrl?: string;
   readonly cloudToken?: string;

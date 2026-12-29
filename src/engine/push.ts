@@ -212,6 +212,7 @@ export async function teleportPush(options: TeleportPushOptions): Promise<Telepo
           directory: pushed.remoteDirectory,
           transport: pushed.transport,
           ...(options.remote.sshHost !== undefined ? { sshHost: options.remote.sshHost } : {}),
+          ...(options.remote.rexHost !== undefined ? { rexHost: options.remote.rexHost } : {}),
           ...(pushed.runId !== undefined ? { runId: pushed.runId } : {}),
           ...(cloudApiUrl !== undefined ? { cloudApiUrl } : {}),
         },

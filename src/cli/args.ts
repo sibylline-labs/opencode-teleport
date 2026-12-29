@@ -60,6 +60,7 @@ export interface ParsedCliArgs {
   readonly cloudUrl?: string;
   readonly deviceName?: string;
   readonly sshHost?: string;
+  readonly rexHost?: string;
   readonly transport?: TransportKind;
   readonly baseSha?: string;
   readonly maxUntrackedBytes?: number;
@@ -138,6 +139,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let cloudUrl: string | undefined;
   let deviceName: string | undefined;
   let sshHost: string | undefined;
+  let rexHost: string | undefined;
   let transport: TransportKind | undefined;
   let baseSha: string | undefined;
   let maxUntrackedBytes: number | undefined;
@@ -202,10 +204,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case "--ssh":
         sshHost = readFlagValue(argv, i++, arg);
         break;
+      case "--rex-host": { rexHost = readFlagValue(argv, i++, arg); break; }
       case "--transport": {
         const val = readFlagValue(argv, i++, arg);
-        if (val !== "local" && val !== "rpc" && val !== "ssh" && val !== "cloud") {
-          throw new TeleportError("invalid_arguments", `Invalid --transport '${val}'. Expected: cloud, local, rpc, or ssh.`);
+        if (val !== "local" && val !== "rpc" && val !== "ssh" && val !== "rex" && val !== "cloud") {
+          throw new TeleportError("invalid_arguments", `Invalid --transport '${val}'. Expected: cloud, local, rex, rpc, or ssh.`);
         }
         transport = val;
         break;
@@ -287,6 +290,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(cloudUrl !== undefined ? { cloudUrl } : {}),
     ...(deviceName !== undefined ? { deviceName } : {}),
     ...(sshHost !== undefined ? { sshHost } : {}),
+    ...(rexHost !== undefined ? { rexHost } : {}),
     ...(transport !== undefined ? { transport } : {}),
     ...(baseSha !== undefined ? { baseSha } : {}),
     ...(maxUntrackedBytes !== undefined ? { maxUntrackedBytes } : {}),
