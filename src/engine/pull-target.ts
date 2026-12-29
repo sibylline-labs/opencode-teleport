@@ -18,7 +18,12 @@ export function resolvePullTarget(
   explicit: Partial<RemoteTarget> | undefined,
   leaseRemote: LeaseRemoteRef | null,
 ): RemoteTarget {
-  const transport = explicit?.transport ?? leaseRemote?.transport ?? (explicit?.sshHost ? "ssh" : "local");
+  const rexHost = explicit?.rexHost ?? leaseRemote?.rexHost;
+  const transport =
+    explicit?.transport ??
+    leaseRemote?.transport ??
+    (rexHost !== undefined ? "rex" : explicit?.sshHost ? "ssh" : "local");
+
   if (transport === "cloud") {
     const cloudApiUrl = explicit?.cloudApiUrl ?? leaseRemote?.cloudApiUrl ?? explicit?.url ?? DEFAULT_CLOUD_API_URL;
     const runId = explicit?.runId ?? leaseRemote?.runId;
@@ -31,6 +36,24 @@ export function resolvePullTarget(
       ...(explicit?.cloudToken !== undefined ? { cloudToken: explicit.cloudToken } : {}),
     };
   }
+
+  if (transport === "rex") {
+    if (rexHost === undefined || rexHost.trim().length === 0) {
+      throw new TeleportError(
+        "config_missing",
+        "Rex pull requires --rex-host <label> (or push with --rex-host first to store it in the lease).",
+      );
+    }
+    const directory = explicit?.directory ?? leaseRemote?.directory ?? "";
+    return {
+      url: "",
+      directory,
+      transport: "rex",
+      rexHost,
+      ...(explicit?.password !== undefined ? { password: explicit.password } : {}),
+    };
+  }
+
   const url = explicit?.url ?? leaseRemote?.url;
   const directory = explicit?.directory ?? leaseRemote?.directory;
   const sshHost = explicit?.sshHost ?? leaseRemote?.sshHost;
