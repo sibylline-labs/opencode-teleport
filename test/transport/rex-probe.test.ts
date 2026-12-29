@@ -1,7 +1,7 @@
-// admits: boundary-io: pins which replies from a tunnelled opencode count as answering; types cannot express the status cut-off
 import { expect, test } from "bun:test";
 import { probeAnswering } from "../../src/transport/rex-tunnel";
 
+// admits: boundary-io: pins which replies from a tunnelled opencode count as answering; types cannot express the status cut-off
 test("any reply below 500 counts as answering; 500 and above, and a closed port, do not", async () => {
   const server = Bun.serve({ port: 0, fetch: (req) => new Response("x", { status: Number(new URL(req.url).pathname.split("/")[1]) }) });
   const at = (status: number) => probeAnswering(`http://127.0.0.1:${server.port}/${status}`);
