@@ -74,6 +74,22 @@ teleport pull \
 
 > Tip: Add `--attach` to `teleport push` to jump straight into the remote TUI, or `--json` on any command for machine-readable output. You can also persist target defaults per repository in `.opencode-teleport.json`.
 
+### 2b. Teleport via Rex (zero-config tunnel)
+
+If you use [Rex](https://github.com/sibylline-labs/rex), pass `--rex-host <label>` and teleport is fully automatic — no exposed ports, no SSH keys, no hand-configured URL. Rex discovers the host, opens an ephemeral forward tunnel to the remote `opencode serve`, reads `service.json` for the port and password, then tears the tunnel down when done.
+
+```bash
+# Push to a Rex-managed remote host (rex must list it under `rex hosts list`)
+teleport push \
+  --session "$SESSION_ID" \
+  --rex-host devbox
+
+# Pull back (rex-host is stored in the lease; no flags required)
+teleport pull --session "$SESSION_ID"
+```
+
+Set `TELEPORT_REX_HOST` to avoid typing `--rex-host` every time, or add `rexHost` to `.opencode-teleport.json`.
+
 ### 3. Use Inside OpenCode V2 (`/teleport`)
 
 Add `@sibylline-labs/opencode-teleport` to `opencode.json` — zero `localServerUrl` or port config needed (it auto-discovers OpenCode V2's running background daemon via `$XDG_STATE_HOME/opencode/service.json`):
@@ -147,6 +163,7 @@ A session that uses the [eris](https://github.com/sibylline-labs/eris) event bus
 |---|---|---|
 | `cloud` | `teleport cloud` / `--transport cloud` | Managed Sibylline Cloud sandboxes (`POST /v1/demeter/runs/teleport` and `/export`); zero remote server setup after `teleport login` |
 | `rpc` | `--transport rpc` | Remote `opencode serve` loads `@sibylline-labs/opencode-teleport`; transfers workspace + session over HTTP/HTTPS/Tailscale via `/api/rpc/opencode-teleport/*` |
+| `rex` | `--rex-host <label>` | Teleport over an ephemeral [Rex](https://github.com/sibylline-labs/rex) forward tunnel; no open ports, no SSH keys, no hand-configured URL — Rex discovers and connects the host automatically |
 | `ssh` | `--ssh user@host` | Stock remote `opencode serve` without the plugin installed; materializes git workspace over SSH and transfers session over OpenCode HTTP API |
 | `local` | `--transport local` | Second `opencode serve` on the same machine or shared filesystem |
 
