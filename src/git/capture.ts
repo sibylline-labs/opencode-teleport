@@ -5,15 +5,15 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  assertNoSecrets, isBinaryContent, packUntrackedFiles, resolveTeleportLimits,
-  scanFilenameForSecrets, scanPatchAdditions, scanTextForSecrets, TeleportError,
+  assertNoSecrets, isBinaryContent, packUntrackedFiles, redactSecretPath, resolveTeleportLimits,
+  scanFilenameForSecrets, scanTextForSecrets, TeleportError,
   type CommitSha, type RejectedSecretItem, type RepoSnapshot, type TeleportLimits,
   type UntrackedFileInput,
 } from "../core/index";
 import { execGit } from "./exec";
 import { computeWorkspaceFingerprint, inspectRepo, listUntrackedPaths, resolveDefaultOriginBranch } from "./inspect";
+import { DIFF_BASE_ARGS, scanSentPatch, scanUnpushedCommits } from "./secret-scan";
 
-const DIFF_BASE_ARGS = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"] as const;
 const ATTRS_LOCK_FILENAME = "teleport-attrs.lock";
 const ATTRS_LOCK_RETRY_MS = 25;
 const ATTRS_LOCK_TIMEOUT_MS = 3000;
@@ -160,6 +160,11 @@ async function createGitBundleBase64(
 
   try {
     await execGit(["bundle", "create", bundlePath, `${baseSha}..HEAD`], { cwd: worktreeRoot });
+    // Only the commits up to headSha were scanned
+    const heads = (await execGit(["bundle", "list-heads", bundlePath], { cwd: worktreeRoot })).stdout.trim();
+    if (heads !== `${headSha} HEAD`) {
+      throw new TeleportError("git_error", "HEAD moved while it was being captured; retry.", { path: worktreeRoot });
+    }
     const bytes = readFileSync(bundlePath);
     if (bytes.byteLength > maxGitBundleBytes) {
       throw new TeleportError(
@@ -209,13 +214,6 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     execGit([...DIFF_BASE_ARGS], { cwd: info.worktreeRoot }),
   ]);
 
-  // Scan the initial text diff form for secrets BEFORE any binary patch fallback
-  const secretFindings: RejectedSecretItem[] = [
-    ...scanPatchAdditions(worktreePatchRes.stdout),
-    ...scanPatchAdditions(stagedPatchRes.stdout),
-    ...scanPatchAdditions(unstagedPatchRes.stdout),
-  ];
-
   let worktree_patch = decodeStrictUtf8(worktreePatchRes.stdoutBytes);
   let staged_patch = decodeStrictUtf8(stagedPatchRes.stdoutBytes);
   let unstaged_patch = decodeStrictUtf8(unstagedPatchRes.stdoutBytes);
@@ -235,6 +233,13 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
   assertPatchSize(staged_patch, "staged_patch", limits.maxPatchBytes);
   assertPatchSize(unstaged_patch, "unstaged_patch", limits.maxPatchBytes);
 
+  const secretFindings: RejectedSecretItem[] = [
+    ...(await scanSentPatch(info.worktreeRoot, ["HEAD"], worktree_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, ["--cached", "HEAD"], staged_patch)),
+    ...(await scanSentPatch(info.worktreeRoot, [], unstaged_patch)),
+    ...(await scanUnpushedCommits(info.worktreeRoot, info.baseSha, info.headSha)),
+  ];
+
   const untrackedPaths = await listUntrackedPaths(info.worktreeRoot);
   const untrackedInputs: UntrackedFileInput[] = [];
 
@@ -242,8 +247,9 @@ export async function captureWorkspace(options: CaptureWorkspaceOptions): Promis
     const absPath = join(info.worktreeRoot, relPath);
     const stat = lstatSync(absPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${relPath}`, {
-        rejected: { unsafeEntries: [{ path: relPath, reason: "symlink or special file" }] },
+      const shown = redactSecretPath(relPath);
+      throw new TeleportError("unsafe_archive_entry", `Untracked non-regular file refused: ${shown}`, {
+        rejected: { unsafeEntries: [{ path: shown, reason: "symlink or special file" }] },
       });
     }
     secretFindings.push(...scanFilenameForSecrets(relPath));
