@@ -15,30 +15,13 @@ export type CliCommand =
   | "_remote-receive"
   | "_remote-export";
 
-export type HelpTopic =
-  | "login"
-  | "logout"
-  | "whoami"
-  | "cloud"
-  | "local"
-  | "push"
-  | "pull"
-  | "attach"
-  | "offload"
-  | "status";
+const HELP_TOPIC_LIST = [
+  "login", "logout", "whoami", "cloud", "local", "push", "pull", "attach", "offload", "fleet", "status",
+] as const;
 
-const HELP_TOPICS = new Set<HelpTopic>([
-  "login",
-  "logout",
-  "whoami",
-  "cloud",
-  "local",
-  "push",
-  "pull",
-  "attach",
-  "offload",
-  "status",
-]);
+export type HelpTopic = (typeof HELP_TOPIC_LIST)[number];
+
+const HELP_TOPICS = new Set<HelpTopic>(HELP_TOPIC_LIST);
 
 function asHelpTopic(value: string | undefined): HelpTopic | undefined {
   return value !== undefined && HELP_TOPICS.has(value as HelpTopic) ? (value as HelpTopic) : undefined;
@@ -100,7 +83,7 @@ function parseCommand(raw: string | undefined): { readonly command: CliCommand; 
   if (raw === "_remote-export") return { command: "_remote-export" };
   throw new TeleportError(
     "invalid_arguments",
-    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, offload, status.`,
+    `Unknown command '${raw}'. Expected one of: login, logout, whoami, push, pull, cloud, local, attach, offload, fleet, status.`,
   );
 }
 

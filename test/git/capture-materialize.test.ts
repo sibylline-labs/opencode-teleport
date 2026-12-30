@@ -51,6 +51,28 @@ afterEach(() => {
 });
 
 describe("git workspace capture and transactional materialization", () => {
+  // admits: boundary-io: worktrees share one info/attributes, so a capture that turned text diffs off must keep the others out, or their secret scan reads a binary patch and passes; only a held lock on disk shows it
+  test("waits for a capture in another worktree before scanning, so a secret cannot hide in a binary diff", async () => {
+    const { local } = await createLinkedRepos();
+    const sibling = join(local, "..", "sibling");
+    await execGit(["worktree", "add", "-b", "feat/sibling", sibling], { cwd: local });
+    writeFileSync(join(sibling, "app.ts"), `export const key = "ghp_${"a1B2c3D4e5F6g7H8".repeat(2)}xyZ9";\n`);
+    const info = join(local, ".git", "info");
+    const lock = join(info, "teleport-attrs.lock");
+    writeFileSync(lock, "{}");
+    writeFileSync(join(info, "attributes"), "* -diff\n");
+
+    let settled = false;
+    const capture = captureWorkspace({ cwd: sibling }).finally(() => (settled = true));
+    capture.catch(() => undefined);
+    await Bun.sleep(300);
+    expect(settled).toBe(false);
+    rmSync(join(info, "attributes"));
+    rmSync(lock);
+    await expect(capture).rejects.toMatchObject({ code: "secret_detected" });
+    expect(existsSync(lock)).toBe(false);
+  });
+
   // admits: boundary-io: proves byte-exact git status, commits, staged/unstaged/MM/deleted/untracked fidelity across real git repos
   test("captures and materializes unpushed commits, staged+unstaged edits, deletions, and untracked files losslessly", async () => {
     const { local, remote } = await createLinkedRepos();

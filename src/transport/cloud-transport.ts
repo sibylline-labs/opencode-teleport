@@ -20,8 +20,10 @@ import {
   mapCloudProblem,
   parseAttachReply,
   parseExportReply,
+  parseRunReply,
   parseTeleportReply,
   type CloudAttachReply,
+  type CloudRunSummary,
 } from "./cloud-protocol";
 import type {
   PullBundleOptions,
@@ -86,7 +88,7 @@ export class CloudTransport implements TeleportTransport {
     return this.explicitBearer ?? resolveCloudToken(this.apiUrl, this.env, this.nowFn());
   }
 
-  private async postJson(path: string, bodyText: string | undefined, runId?: RunId): Promise<unknown> {
+  private async call(method: "GET" | "POST", path: string, bodyText?: string, runId?: RunId): Promise<unknown> {
     const requestUrl = `${this.apiUrl}${path}`;
     const headers = buildBearerHeaders(
       this.apiUrl,
@@ -97,7 +99,7 @@ export class CloudTransport implements TeleportTransport {
     let res: Response;
     try {
       res = await this.fetchFn(requestUrl, {
-        method: "POST",
+        method,
         headers,
         ...(bodyText !== undefined ? { body: bodyText } : {}),
         redirect: "manual",
@@ -126,7 +128,8 @@ export class CloudTransport implements TeleportTransport {
     return parsed;
   }
 
-  async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {
+  /** The upload body for `bundle`; throws when the cloud would refuse its remote or its size. */
+  encodeBundle(bundle: TeleportBundleV1): string {
     assertCloudGithubRemote(bundle.repo.remote_url);
     const wireBody = JSON.stringify({
       version: bundle.version,
@@ -155,13 +158,17 @@ export class CloudTransport implements TeleportTransport {
         { bytes: bodyBytes, limitBytes: DEFAULT_CLOUD_BODY_MAX_BYTES, reason: "cloud_workspace_size" },
       );
     }
+    return wireBody;
+  }
 
+  async pushBundle(bundle: TeleportBundleV1, options?: PushBundleOptions): Promise<PushBundleResult> {
+    const wireBody = this.encodeBundle(bundle);
     const deadline = this.nowFn() + this.pollTimeoutMs;
     let lastStatus: string | undefined;
     while (true) {
       let raw: unknown;
       try {
-        raw = await this.postJson(TELEPORT_PATH, wireBody);
+        raw = await this.call("POST", TELEPORT_PATH, wireBody);
       } catch (err) {
         const status = err instanceof TeleportError ? err.details?.statusCode : undefined;
         if (status !== undefined && TRANSIENT_STATUSES.has(status) && this.nowFn() < deadline) {
@@ -221,7 +228,7 @@ export class CloudTransport implements TeleportTransport {
     while (true) {
       let raw: unknown;
       try {
-        raw = await this.postJson(path, undefined, runId);
+        raw = await this.call("POST", path, undefined, runId);
       } catch (err) {
         const status = err instanceof TeleportError ? err.details?.statusCode : undefined;
         if (status !== undefined && TRANSIENT_STATUSES.has(status) && this.nowFn() < deadline) {
@@ -249,8 +256,13 @@ export class CloudTransport implements TeleportTransport {
 
   /** Mints a fresh short-lived attach credential for an active cloud run via `POST /v1/demeter/runs/:id/attach`. */
   async mintAttachToken(runId: RunId): Promise<CloudAttachReply> {
-    const raw = await this.postJson(`/v1/demeter/runs/${runId}/attach`, undefined, runId);
+    const raw = await this.call("POST", `/v1/demeter/runs/${runId}/attach`, undefined, runId);
     return parseAttachReply(raw, this.apiUrl, runId);
+  }
+
+  /** Reads a run's status and what it has spent of its budget. */
+  async readRun(runId: RunId): Promise<CloudRunSummary> {
+    return parseRunReply(await this.call("GET", `/v1/demeter/runs/${runId}`, undefined, runId));
   }
 
   async pullBundle(_sessionId: SessionId, options?: PullBundleOptions): Promise<TeleportBundleV1> {

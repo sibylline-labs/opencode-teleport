@@ -33,19 +33,31 @@ export interface CloudAttachReply {
   readonly expires_at: string;
 }
 
+export interface CloudRunSummary {
+  readonly status: string;
+  readonly spentUsd: number;
+  readonly budgetUsd: number;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The lowercase `owner/repo` a github.com remote names, or null for any other URL. */
+export function githubRepoOf(remoteUrl: string | null): string | null {
+  return remoteUrl === null ? null : (GITHUB_REMOTE_RE.exec(remoteUrl)?.[1]?.toLowerCase() ?? null);
+}
+
 export function assertCloudGithubRemote(remoteUrl: string | null): string {
-  if (remoteUrl === null || !GITHUB_REMOTE_RE.test(remoteUrl)) {
+  const repo = githubRepoOf(remoteUrl);
+  if (repo === null) {
     throw new TeleportError(
       "invalid_bundle",
       "Sibylline Cloud requires a github.com git origin remote without embedded credentials.",
       { reason: "github_remote_required" },
     );
   }
-  return GITHUB_REMOTE_RE.exec(remoteUrl)![1]!.toLowerCase();
+  return repo;
 }
 
 export function mapCloudProblem(status: number, body: unknown, apiUrl: string, runId?: RunId): TeleportError {
@@ -145,6 +157,14 @@ export function parseExportReply(raw: unknown): CloudExportReply {
     status: raw["status"],
     bundle: raw["bundle"],
   };
+}
+
+export function parseRunReply(raw: unknown): CloudRunSummary {
+  const { status, spent_micro_usd: spent, budget_micro_usd: budget } = isRecord(raw) ? raw : {};
+  if (typeof status !== "string" || typeof spent !== "number" || typeof budget !== "number") {
+    throw new TeleportError("transport_error", "Cloud run response missed required fields.");
+  }
+  return { status, spentUsd: spent / 1_000_000, budgetUsd: budget / 1_000_000 };
 }
 
 export function parseAttachReply(raw: unknown, apiUrl: string, runId: RunId): CloudAttachReply {

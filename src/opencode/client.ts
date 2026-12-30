@@ -1,12 +1,6 @@
 import {
-  parseSessionExportPayload,
-  parseSessionId,
-  stitchSessionHistory,
-  TeleportError,
-  type LocalModelEntry,
-  type SessionExportPayload,
-  type SessionId,
-  type SessionModelRef,
+  parseSessionExportPayload, parseSessionId, stitchSessionHistory, TeleportError,
+  type LocalModelEntry, type SessionExportPayload, type SessionId, type SessionModelRef,
 } from "../core/index";
 import { buildOriginBoundHeaders, normalizeServerUrl, type OpenCodeServerConfig } from "./auth";
 import { exportSessionViaCli } from "./cli-fallback";
@@ -260,6 +254,16 @@ export class OpenCodeServerClient {
     if (!res.ok) return [];
     const raw: unknown = await res.json().catch(() => null);
     return parseSessionList(raw, activeIds);
+  }
+
+  /** The session with this id, or null when this server does not hold it. */
+  async getSession(sessionId: SessionId): Promise<OpenCodeSessionSummary | null> {
+    const res = await this.request("GET", `/api/session/${sessionId}`);
+    if (res.status === 404) return null;
+    const raw: unknown = res.ok ? await res.json().catch(() => null) : null;
+    const [found] = parseSessionList([isRecord(raw) && isRecord(raw["data"]) ? raw["data"] : raw], new Set());
+    if (found !== undefined) return found;
+    throw new TeleportError("opencode_server_error", `Reading session ${sessionId} failed with HTTP ${res.status}.`);
   }
 
   async callPluginRpc(
