@@ -1,8 +1,12 @@
 export const HIGH_ENTROPY_THRESHOLD = 3.5;
 export const MIN_SECRET_VALUE_LENGTH = 20;
 
+/**
+ * The value is a capped lookahead, so an assignment inside or right after a skipped value is still read.
+ * `:=` needs a space or quote after it: in `KEY:=value` the second `=` is read as part of the value.
+ */
 const SECRET_ASSIGNMENT_RE =
-  /(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|password|passwd|bearer)(\s*[:=]\s*)(["']?)([A-Za-z0-9+/=_-]{20,})/gi;
+  /(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|password|passwd|bearer)["']?(\s*(?::=(?=[\s"'`])|=>|[:=])\s*)(["'`]?)(?=([A-Za-z0-9+/=_-]{20,1024}))/gi;
 
 const PLACEHOLDER_RE = /^(?:example|sample|placeholder|changeme|your[_-]|dummy|test[_-]|xxx+|000+|111+)/i;
 
@@ -11,6 +15,8 @@ const WORD_RE = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
 const MIN_AVERAGE_WORD_LENGTH = 3.5;
 const MAX_WORD_LENGTH = 16;
 
+/** Go and Ruby assignments, and arrow functions. */
+const CODE_OPERATOR_RE = /^\s+(?::=|=>)\s+$/;
 const DECLARED_RE = /\b(?:(?:const|let|var)\s+|(?:this|self)\.)\w*$/;
 const CALL_RE = /^(?:<[^<>]*>)?\(/;
 const NAME_END_RE = /^(?:[,;[]|\??\.[A-Za-z_]|\s*\})/;
@@ -51,7 +57,7 @@ export function readsAsWords(value: string): boolean {
  */
 function isNameInCode(value: string, before: string, operator: string, after: string): boolean {
   if (!readsAsWords(value)) return false;
-  if (CALL_RE.test(after) || DECLARED_RE.test(before)) return true;
+  if (CALL_RE.test(after) || DECLARED_RE.test(before) || CODE_OPERATOR_RE.test(operator)) return true;
   // `password=name)` is a keyword argument; `Password=value;` is a connection string
   return /\s$/.test(operator) ? NAME_END_RE.test(after) : operator === "=" && after.startsWith(")");
 }
@@ -61,7 +67,7 @@ export function hasHighEntropySecretAssignment(line: string): boolean {
     const [text, operator = "", quote = "", candidate = ""] = match;
     if (PLACEHOLDER_RE.test(candidate) || shannonEntropy(candidate) < HIGH_ENTROPY_THRESHOLD) continue;
     const before = line.slice(0, match.index);
-    const after = line.slice(match.index + text.length);
+    const after = line.slice(match.index + text.length + candidate.length);
     if (quote === "" && isNameInCode(candidate, before, operator, after)) continue;
     return true;
   }
