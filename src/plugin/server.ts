@@ -14,7 +14,7 @@ import {
 import type { TeleportProgressEvent } from "../engine/index";
 import {
   captureWorkspace,
-  computeWorkspaceFingerprint,
+  fingerprintWorkspace,
   inspectRepo,
   materializeWorkspace,
   mutateSessionLease,
@@ -148,7 +148,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
 
             const info = await inspectRepo(directory);
             // Taken before the capture: an edit made during it then reads as one the pull may have missed.
-            const fingerprint = await computeWorkspaceFingerprint(info.worktreeRoot);
+            const fingerprint = await fingerprintWorkspace(info.worktreeRoot);
             const captured = await captureWorkspace({
               cwd: info.worktreeRoot,
               ...(baseSha !== undefined ? { baseSha } : {}),
@@ -187,7 +187,7 @@ export function createTeleportPlugin(): Plugin.Plugin {
               branch: info.branch,
               head_sha: info.headSha,
               dirty_count: dirtyCount,
-              fingerprint: await computeWorkspaceFingerprint(info.worktreeRoot),
+              fingerprint: await fingerprintWorkspace(info.worktreeRoot),
               leases: readLeaseStore(info.gitDir),
             };
           } catch (err) {
