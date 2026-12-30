@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseCommitSha, TeleportError, type CommitSha } from "../core/index";
+import { parseCommitSha, stripUrlCredentials, TeleportError, type CommitSha } from "../core/index";
 import { execGit } from "./exec";
 
 export interface GitRepoInspection {
@@ -10,6 +10,7 @@ export interface GitRepoInspection {
   readonly branch: string;
   readonly headSha: CommitSha;
   readonly baseSha: CommitSha;
+  /** The origin URL git resolves, without credentials. */
   readonly remoteUrl: string | null;
   readonly porcelainStatus: string;
 }
@@ -23,7 +24,11 @@ async function tryMergeBase(cwd: string, ref: string): Promise<CommitSha | null>
   return sha.length === 40 ? parseCommitSha(sha, "base_sha") : null;
 }
 
-async function resolveBaseSha(cwd: string, explicitBaseSha?: CommitSha): Promise<CommitSha> {
+/**
+ * The commit a bundle starts from. An explicit base is what the receiver says it has. Otherwise it is
+ * a commit a remote-tracking ref holds, or the root commit when no remote shares history with HEAD.
+ */
+async function resolveBaseSha(cwd: string, headSha: CommitSha, explicitBaseSha?: CommitSha): Promise<CommitSha> {
   if (explicitBaseSha !== undefined) {
     const check = await execGit(["cat-file", "-e", `${explicitBaseSha}^{commit}`], { cwd, allowNonZero: true });
     if (check.exitCode !== 0) {
@@ -32,19 +37,20 @@ async function resolveBaseSha(cwd: string, explicitBaseSha?: CommitSha): Promise
     return explicitBaseSha;
   }
 
-  const upstream = await execGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
-    cwd,
-    allowNonZero: true,
-  });
-  if (upstream.exitCode === 0) {
-    const mb = await tryMergeBase(cwd, upstream.stdout.trim());
-    if (mb !== null) return mb;
-  }
-
-  for (const candidate of ["origin/HEAD", "origin/main", "origin/master"]) {
+  const candidates = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"];
+  const upstream = await execGit(["rev-parse", "--symbolic-full-name", "@{upstream}"], { cwd, allowNonZero: true });
+  // The upstream can be a local branch, which says nothing about what a remote has
+  if (upstream.exitCode === 0 && upstream.stdout.startsWith("refs/remotes/")) candidates.unshift(upstream.stdout.trim());
+  for (const candidate of candidates) {
     const mb = await tryMergeBase(cwd, candidate);
     if (mb !== null) return mb;
   }
+
+  // Unpushed commits, then the pushed ones they build on, marked "-"; nothing at all when HEAD is pushed
+  const unpushed = (await execGit(["rev-list", "--boundary", headSha, "--not", "--remotes"], { cwd })).stdout.trim();
+  if (unpushed === "") return headSha;
+  const pushed = unpushed.split("\n").find((line) => line.startsWith("-"));
+  if (pushed !== undefined) return parseCommitSha(pushed.slice(1), "base_sha");
 
   const roots = await execGit(["rev-list", "--max-parents=0", "HEAD"], { cwd });
   const rootLines = roots.stdout.trim().split("\n").filter((l) => l.length === 40);
@@ -99,9 +105,9 @@ export async function inspectRepo(cwd: string, explicitBaseSha?: CommitSha): Pro
       : (await execGit(["rev-parse", "--abbrev-ref", "HEAD"], { cwd })).stdout.trim();
 
   const remoteRes = await execGit(["remote", "get-url", "origin"], { cwd, allowNonZero: true });
-  const remoteUrl = remoteRes.exitCode === 0 && remoteRes.stdout.trim().length > 0 ? remoteRes.stdout.trim() : null;
+  const remoteUrl = remoteRes.exitCode === 0 && remoteRes.stdout.trim().length > 0 ? stripUrlCredentials(remoteRes.stdout.trim()) : null;
 
-  const baseSha = await resolveBaseSha(topRes.stdout.trim(), explicitBaseSha);
+  const baseSha = await resolveBaseSha(topRes.stdout.trim(), headSha, explicitBaseSha);
   const statusRes = await execGit(["status", "--porcelain=v1", "-uall"], { cwd: topRes.stdout.trim() });
 
   return {
