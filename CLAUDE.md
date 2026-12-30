@@ -4,11 +4,12 @@
 
 ## Verification Commands
 
-Run all three checks before committing or opening a pull request:
+Run all four checks before committing or opening a pull request:
 
 ```bash
 bun run typecheck
 bun run lint
+bun run lint:pragma
 bun test
 ```
 

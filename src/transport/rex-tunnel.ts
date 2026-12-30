@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { HeraHttp } from "@sibylline-labs/hera/http";
+import * as Effect from "effect/Effect";
 import { TeleportError } from "../core/index";
 import { rexMessage, runRex, spawnRex } from "./rex-cli";
 import { resolveRexHost } from "./rex-hosts";
@@ -61,17 +63,27 @@ async function openTunnel(label: string, session: string, target: string, signal
   };
 }
 
+/**
+ * One probe of `/health`, with no credential. Any reply below 500 means opencode is answering;
+ * a refusal such as 401 or 404 counts.
+ */
+export function probeAnswering(url: string, signal?: AbortSignal): Promise<boolean> {
+  const probe = HeraHttp.get(`${url}/health`, { timeoutMs: READY_ATTEMPT_MS, onMaxBytes: "truncate" }).pipe(
+    Effect.match({
+      onSuccess: () => true,
+      onFailure: (error) => error.status !== undefined && error.status < 500,
+    }),
+  );
+  return Effect.runPromise(probe, signal ? { signal } : undefined);
+}
+
 /** Rex accepts a connection before it knows whether the far side answers, so only an HTTP reply counts. */
 async function waitUntilAnswering(url: string, label: string, signal: AbortSignal): Promise<void> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
-    try {
-      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(READY_ATTEMPT_MS) });
-      if (res.status < 500) return;
-    } catch {
-      // Not answering yet.
-    }
+    // An abort rejects the probe; the next pass reports the signal's own reason.
+    if (await probeAnswering(url, signal).catch(() => false)) return;
     await Bun.sleep(READY_INTERVAL_MS);
   }
   throw new TeleportError(

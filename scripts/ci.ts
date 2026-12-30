@@ -60,6 +60,7 @@ async function runNpmPack(ctx: Context): Promise<GateOutput> {
 const GATES = {
   typecheck: (ctx) => run(ctx, [process.execPath, "run", "typecheck"]),
   lint: (ctx) => run(ctx, [process.execPath, "run", "lint"]),
+  "pragma-lint": (ctx) => run(ctx, [process.execPath, "run", "lint:pragma"]),
   test: (ctx) => run(ctx, [process.execPath, "test"]),
   secrets: (ctx) => runSecrets(ctx),
   "npm-pack": (ctx) => runNpmPack(ctx),

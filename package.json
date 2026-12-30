@@ -63,6 +63,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests",
+    "lint:pragma": "pragma lint . --strict",
     "test": "bun test",
     "ci": "bun scripts/ci.ts",
     "test:clean-room": "bun test test/packaging/clean-room-tarball.test.ts",
@@ -70,9 +71,12 @@
     "test:e2e:rex": "REQUIRE_REX_E2E=1 bun test test/e2e/rex-roundtrip.test.ts"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.3.2"
+    "@opencode/plugin": "^2.3.2",
+    "@sibylline-labs/hera": "0.4.1",
+    "effect": "4.2.1"
   },
   "devDependencies": {
+    "@sibylline-labs/pragma": "2.0.0-alpha6",
     "@types/node": "^22.13.0",
     "bun-types": "1.4.4",
     "typescript": "^5.8.2"
