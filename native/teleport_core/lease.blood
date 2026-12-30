@@ -1,0 +1,311 @@
+namespace teleport_core
+
+pub const DEFAULT_IN_FLIGHT_TIMEOUT_MS: i64 = 300000i64
+
+@derive(Copy, Eq, Hash, Show)
+pub enum LeaseState {
+    LocalActive,
+    HandingOff,
+    HandedOff,
+    RemoteActive,
+    Released,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum WorkspaceMode {
+    Full,
+    Clean,
+}
+
+@derive(Eq)
+pub struct SessionLeaseRecord {
+    pub session_id: str,
+    pub state: LeaseState,
+    pub prior_state: Option<LeaseState>,
+    pub generation: u64,
+    pub lease_id: Option<str>,
+    pub op_token: Option<str>,
+    pub op_started_at_ms: Option<i64>,
+    pub from_host: Option<str>,
+    pub remote_url: Option<str>,
+    pub handoff_head_sha: Option<str>,
+    pub handoff_fingerprint: Option<str>,
+    pub workspace_mode: Option<WorkspaceMode>,
+    pub returned_lease_id: Option<str>,
+    pub updated_at_ms: i64,
+}
+
+pub fn create_default_local_lease(session_id: str, now_ms: i64) -> SessionLeaseRecord {
+    SessionLeaseRecord {
+        session_id: session_id.clone(),
+        state: .LocalActive,
+        prior_state: .None,
+        generation: 0u64,
+        lease_id: .None,
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: .None,
+        remote_url: .None,
+        handoff_head_sha: .None,
+        handoff_fingerprint: .None,
+        workspace_mode: .None,
+        returned_lease_id: .None,
+        updated_at_ms: now_ms,
+    }
+}
+
+fn is_in_flight_expired(rec: SessionLeaseRecord, now_ms: i64, timeout_ms: i64) -> bool {
+    let .Some(started) = rec.op_started_at_ms else { return true }
+    (now_ms - started) > timeout_ms
+}
+
+pub fn begin_local_handoff(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    op_token: str,
+    now_ms: i64,
+    force: bool,
+    timeout_ms: i64,
+) -> SessionLeaseRecord fails { TeleportError } {
+    let base: SessionLeaseRecord = match current {
+        .Some(c) => c.clone()
+        .None => create_default_local_lease(session_id, now_ms)
+    }
+
+    if base.state == .HandedOff && !force {
+        fail teleport_err(.LeaseConflict, "Session $session_id is already handed off. Pull first or pass --force.")
+    }
+    if base.state == .HandingOff && !force && !is_in_flight_expired(base, now_ms, timeout_ms) {
+        fail teleport_err(.LeaseInFlight, "Session $session_id already has a handoff in flight.")
+    }
+
+    let prior: LeaseState = if base.state == .HandingOff {
+        base.prior_state ?? .LocalActive
+    } else {
+        base.state
+    }
+
+    SessionLeaseRecord {
+        session_id: base.session_id,
+        state: .HandingOff,
+        prior_state: .Some(prior),
+        generation: base.generation + 1u64,
+        lease_id: base.lease_id,
+        op_token: .Some(op_token.clone()),
+        op_started_at_ms: .Some(now_ms),
+        from_host: base.from_host,
+        remote_url: base.remote_url,
+        handoff_head_sha: base.handoff_head_sha,
+        handoff_fingerprint: base.handoff_fingerprint,
+        workspace_mode: base.workspace_mode,
+        returned_lease_id: base.returned_lease_id,
+        updated_at_ms: now_ms,
+    }
+}
+
+pub fn commit_local_handoff(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    op_token: str,
+    lease_id: str,
+    from_host: str,
+    remote_url: str,
+    handoff_head_sha: str,
+    handoff_fingerprint: str,
+    workspace_mode: Option<WorkspaceMode>,
+    now_ms: i64,
+) -> SessionLeaseRecord fails { TeleportError } {
+    let .Some(cur) = current else {
+        fail teleport_err(.LeaseInFlight, "Cannot commit handoff for $session_id: in-flight operation token mismatch.")
+    }
+    let token_ok: bool = match cur.op_token {
+        .Some(t) => t == op_token
+        .None => false
+    }
+    if cur.state != .HandingOff || !token_ok {
+        fail teleport_err(.LeaseInFlight, "Cannot commit handoff for $session_id: in-flight operation token mismatch.")
+    }
+    SessionLeaseRecord {
+        session_id: session_id.clone(),
+        state: .HandedOff,
+        prior_state: .None,
+        generation: cur.generation + 1u64,
+        lease_id: .Some(lease_id.clone()),
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: .Some(from_host.clone()),
+        remote_url: .Some(remote_url.clone()),
+        handoff_head_sha: .Some(handoff_head_sha.clone()),
+        handoff_fingerprint: .Some(handoff_fingerprint.clone()),
+        workspace_mode: workspace_mode,
+        returned_lease_id: .None,
+        updated_at_ms: now_ms,
+    }
+}
+
+pub fn abort_local_handoff(
+    current: Option<SessionLeaseRecord>,
+    op_token: str,
+    now_ms: i64,
+) -> Option<SessionLeaseRecord> {
+    let .Some(cur) = current else { return .None }
+    let token_ok: bool = match cur.op_token {
+        .Some(t) => t == op_token
+        .None => false
+    }
+    if cur.state != .HandingOff || !token_ok {
+        return .Some(cur.clone())
+    }
+    .Some(SessionLeaseRecord {
+        session_id: cur.session_id.clone(),
+        state: cur.prior_state ?? .LocalActive,
+        prior_state: .None,
+        generation: cur.generation + 1u64,
+        lease_id: cur.lease_id.clone(),
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: cur.from_host.clone(),
+        remote_url: cur.remote_url.clone(),
+        handoff_head_sha: cur.handoff_head_sha.clone(),
+        handoff_fingerprint: cur.handoff_fingerprint.clone(),
+        workspace_mode: cur.workspace_mode,
+        returned_lease_id: cur.returned_lease_id.clone(),
+        updated_at_ms: now_ms,
+    })
+}
+
+pub fn assert_local_can_write(current: Option<SessionLeaseRecord>, session_id: str) fails { TeleportError } {
+    let .Some(cur) = current else { return }
+    if cur.state == .HandedOff || cur.state == .Released {
+        fail teleport_err(.LeaseHandedOff, "Session $session_id is vacated; active writer is remote.")
+    }
+}
+
+pub fn assert_local_can_pull(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    current_fingerprint: str,
+    force: bool,
+) fails { TeleportError } {
+    let .Some(cur) = current else {
+        if force { return }
+        fail teleport_err(.LeaseNotHandedOff, "Session $session_id is not handed off locally.")
+    }
+    if cur.state != .HandedOff {
+        if force { return }
+        fail teleport_err(.LeaseNotHandedOff, "Session $session_id is not handed off locally.")
+    }
+    if !force && cur.workspace_mode != .Some(.Clean) {
+        if cur.handoff_fingerprint is .Some(fp) {
+            if fp != current_fingerprint {
+                fail teleport_err(.WorkspaceDiverged, "Local workspace changed after session $session_id was handed off.")
+            }
+        }
+    }
+}
+
+pub fn reclaim_local_lease(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    lease_id: Option<str>,
+    files_restored: bool,
+    now_ms: i64,
+) -> SessionLeaseRecord {
+    let prev_gen: u64 = match current {
+        .Some(c) => c.generation
+        .None => 0u64
+    }
+    let from_host: Option<str> = match current {
+        .Some(c) => c.from_host.clone()
+        .None => .None
+    }
+    let returned: Option<str> = if files_restored { lease_id.clone() } else { .None }
+    SessionLeaseRecord {
+        session_id: session_id.clone(),
+        state: .LocalActive,
+        prior_state: .None,
+        generation: prev_gen + 1u64,
+        lease_id: .None,
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: from_host,
+        remote_url: .None,
+        handoff_head_sha: .None,
+        handoff_fingerprint: .None,
+        workspace_mode: .None,
+        returned_lease_id: returned,
+        updated_at_ms: now_ms,
+    }
+}
+
+pub fn accept_remote_lease(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    lease_id: str,
+    from_host: str,
+    now_ms: i64,
+    force: bool,
+) -> SessionLeaseRecord fails { TeleportError } {
+    if current is .Some(cur) {
+        let same_lease: bool = match cur.lease_id {
+            .Some(l) => l == lease_id
+            .None => false
+        }
+        if cur.state == .RemoteActive && !same_lease && !force {
+            fail teleport_err(.LeaseConflict, "Remote session $session_id already holds an active lease.")
+        }
+    }
+    let prev_gen: u64 = match current {
+        .Some(c) => c.generation
+        .None => 0u64
+    }
+    SessionLeaseRecord {
+        session_id: session_id.clone(),
+        state: .RemoteActive,
+        prior_state: .None,
+        generation: prev_gen + 1u64,
+        lease_id: .Some(lease_id.clone()),
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: .Some(from_host.clone()),
+        remote_url: .None,
+        handoff_head_sha: .None,
+        handoff_fingerprint: .None,
+        workspace_mode: .None,
+        returned_lease_id: .None,
+        updated_at_ms: now_ms,
+    }
+}
+
+pub fn release_remote_lease(
+    current: Option<SessionLeaseRecord>,
+    session_id: str,
+    lease_id: str,
+    fingerprint: Option<str>,
+    now_ms: i64,
+) -> SessionLeaseRecord {
+    let prev_gen: u64 = match current {
+        .Some(c) => c.generation
+        .None => 0u64
+    }
+    let from_host: Option<str> = match current {
+        .Some(c) => c.from_host.clone()
+        .None => .None
+    }
+    SessionLeaseRecord {
+        session_id: session_id.clone(),
+        state: .Released,
+        prior_state: .None,
+        generation: prev_gen + 1u64,
+        lease_id: .Some(lease_id.clone()),
+        op_token: .None,
+        op_started_at_ms: .None,
+        from_host: from_host,
+        remote_url: .None,
+        handoff_head_sha: .None,
+        handoff_fingerprint: fingerprint.clone(),
+        workspace_mode: .None,
+        returned_lease_id: .None,
+        updated_at_ms: now_ms,
+    }
+}

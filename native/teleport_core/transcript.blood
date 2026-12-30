@@ -1,0 +1,519 @@
+namespace teleport_core
+
+pub const CLOUD_SESSION_TRIM_TARGET_BYTES: u64 = 8388608u64
+
+pub struct TranscriptRedactor {
+    pem_block: regex.Matcher,
+    pem_header: regex.Matcher,
+    tokens: regex.Matcher,
+}
+
+pub fn TranscriptRedactor.new() -> TranscriptRedactor fails { TeleportError } {
+    let p_block: str = r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
+    let p_hdr: str = r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    let p_tok: str = r"(?:github_pat_[A-Za-z0-9_]{22,}|gh[pousr]_[A-Za-z0-9_]{30,}|lin_api_[A-Za-z0-9_-]{20,}|sibdc_[A-Za-z0-9_-]{20,}|sib_[A-Za-z0-9_-]{20,}|obl_[A-Za-z0-9_-]{20,}|oly_[A-Za-z0-9_-]{20,}|oc_sk_[A-Za-z0-9_-]{20,}|dat_[A-Za-z0-9_-]{20,}|pylf_[A-Za-z0-9_-]{20,}|dgr_[A-Za-z0-9_-]{20,}|sk_[A-Za-z0-9_-]{20,}|rk_live_[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{20,})"
+    TranscriptRedactor {
+        pem_block: compile_byte_regex(p_block)?,
+        pem_header: compile_byte_regex(p_hdr)?,
+        tokens: compile_byte_regex(p_tok)?,
+    }
+}
+
+fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+fn is_skip_redaction_key(k: [u8]) -> bool {
+    let s: str = std.text.from_utf8_slice(k) catch { std.Malformed { .. } => return false }
+    s == "id"
+        || s == "session_id"
+        || s == "sessionID"
+        || s == "message_id"
+        || s == "messageID"
+        || s == "projectID"
+        || s == "call_id"
+}
+
+fn replace_all_with_guard(
+    m: regex.Matcher,
+    input: str,
+    check_prev_non_alnum: bool,
+) -> (str, u64) {
+    let bs: [u8] = input
+    let first: Option<regex.Span> = m.find_bytes_at(bs, 0u64)
+    let .Some(_) = first else { return (input.clone(), 0u64) }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bs.len)
+    let cursor: u64 = 0u64
+    let search_from: u64 = 0u64
+    let count: u64 = 0u64
+
+    while search_from < bs.len {
+        let .Some(sp) = m.find_bytes_at(bs, search_from) else { break }
+        if check_prev_non_alnum && sp.lo > 0u64 && is_ascii_alnum(bs[sp.lo - 1u64]) {
+            search_from = sp.lo + 1u64
+            continue
+        }
+        if sp.lo > cursor {
+            out.push_bytes(bs[cursor..sp.lo])
+        }
+        out.push_str("[REDACTED]")
+        count += 1u64
+        cursor = sp.hi
+        search_from = if sp.hi > sp.lo { sp.hi } else { sp.lo + 1u64 }
+    }
+
+    if count == 0u64 {
+        return (input.clone(), 0u64)
+    }
+    if cursor < bs.len {
+        out.push_bytes(bs[cursor..bs.len])
+    }
+    (std.bytes.Bytes.into_str_lossy(move out), count)
+}
+
+pub fn TranscriptRedactor.redact_string(r: TranscriptRedactor, input: str) -> (str, u64) {
+    let (s1, c1): (str, u64) = replace_all_with_guard(r.pem_block, input, false)
+    let (s2, c2): (str, u64) = replace_all_with_guard(r.pem_header, s1, false)
+    let (s3, c3): (str, u64) = replace_all_with_guard(r.tokens, s2, true)
+    (s3, c1 + c2 + c3)
+}
+
+fn write_redacted_node(
+    r: TranscriptRedactor,
+    node: std.json.DocNode,
+    mut out: std.bytes.Bytes,
+) -> u64 {
+    match node.kind() {
+        .Str => {
+            let .Some(s) = node.as_str() else {
+                out.push_bytes(node.raw_bytes())
+                return 0u64
+            }
+            let (redacted, cnt): (str, u64) = r.redact_string(s)
+            if cnt == 0u64 {
+                out.push_bytes(node.raw_bytes())
+                return 0u64
+            }
+            std.json.push_str(mut out, redacted)
+            cnt
+        }
+        .Array => {
+            out.push_byte('[')
+            let total: u64 = 0u64
+            let first: bool = true
+            let elems: std.json.DocElems = node.elems()
+            while true {
+                let .Some(elem) = elems.next(node) else { break }
+                if !first { out.push_byte(',') }
+                first = false
+                total += write_redacted_node(r, elem, mut out)
+            }
+            out.push_byte(']')
+            total
+        }
+        .Object => {
+            out.push_byte('{')
+            let total: u64 = 0u64
+            let first: bool = true
+            let fields: std.json.DocFields = node.fields()
+            while true {
+                let .Some(f) = fields.next(node) else { break }
+                if !first { out.push_byte(',') }
+                first = false
+                let key_bytes: [u8] = f.key()
+                std.json.push_str_bytes(mut out, key_bytes)
+                out.push_byte(':')
+                if is_skip_redaction_key(key_bytes) {
+                    out.push_bytes(f.value.raw_bytes())
+                } else {
+                    total += write_redacted_node(r, f.value, mut out)
+                }
+            }
+            out.push_byte('}')
+            total
+        }
+        _ => {
+            out.push_bytes(node.raw_bytes())
+            0u64
+        }
+    }
+}
+
+pub struct RedactJsonResult {
+    pub json: str,
+    pub redacted_count: u64,
+}
+
+pub fn TranscriptRedactor.redact_session_json(
+    r: TranscriptRedactor,
+    bytes: [u8],
+) -> RedactJsonResult fails { TeleportError } {
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => fail teleport_err(.InvalidBundle, "Invalid session JSON.")
+    }
+    let root: std.json.DocNode = doc.root()
+    let .Some(info) = root.get("info") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing info object.")
+    }
+    let .Some(messages) = root.get("messages") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing messages array.")
+    }
+
+    let msg_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len)
+    let count: u64 = write_redacted_node(r, messages, mut msg_buf)
+    if count == 0u64 {
+        let orig: str = std.text.from_utf8_slice(bytes) catch {
+            _ => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in session JSON.")
+        }
+        return RedactJsonResult { json: orig, redacted_count: 0u64 }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(info.raw_bytes().len + msg_buf.len() + 32u64)
+    out.push_str(r#"{"info":"#)
+    out.push_bytes(info.raw_bytes())
+    out.push_str(r#","messages":"#)
+    out.push_bytes(msg_buf.view_of())
+    out.push_byte('}')
+    RedactJsonResult { json: std.bytes.Bytes.into_str_lossy(move out), redacted_count: count }
+}
+
+fn doc_message_id(msg: std.json.DocNode) -> Option<str> {
+    if msg.get("id") is .Some(n) {
+        if n.as_str() is .Some(s) {
+            if s.len() > 0u64 { return .Some(s) }
+        }
+    }
+    if msg.get("info") is .Some(info) {
+        if info.is_object() {
+            if info.get("id") is .Some(n) {
+                if n.as_str() is .Some(s) {
+                    if s.len() > 0u64 { return .Some(s) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn doc_is_completed_compaction(msg: std.json.DocNode) -> bool {
+    if msg.get("type") is .Some(t) {
+        if t.as_str() is .Some(ts) {
+            if ts == "compaction" {
+                return match msg.get("status") {
+                    .None => true
+                    .Some(st) => st.as_str() == .Some("completed")
+                }
+            }
+        }
+    }
+    if msg.get("info") is .Some(info) {
+        if info.is_object() {
+            if info.get("type") is .Some(t) {
+                if t.as_str() is .Some(ts) {
+                    if ts == "compaction" {
+                        return match info.get("status") {
+                            .None => true
+                            .Some(st) => st.as_str() == .Some("completed")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn doc_compaction_keep_id(msg: std.json.DocNode) -> Option<str> {
+    if msg.get("metadata") is .Some(meta) {
+        if meta.is_object() {
+            if meta.get("keepID") is .Some(k) {
+                if k.as_str() is .Some(s) {
+                    if s.len() > 0u64 { return .Some(s) }
+                }
+            }
+        }
+    }
+    if msg.get("info") is .Some(info) {
+        if info.is_object() {
+            if info.get("metadata") is .Some(meta) {
+                if meta.is_object() {
+                    if meta.get("keepID") is .Some(k) {
+                        if k.as_str() is .Some(s) {
+                            if s.len() > 0u64 { return .Some(s) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn emit_session_slice(info_raw: [u8], msg_nodes: [std.json.DocNode], start_idx: u64) -> str {
+    let est: u64 = info_raw.len + 32u64
+    let i: u64 = start_idx
+    while i < msg_nodes.len {
+        est += msg_nodes[i].raw_bytes().len + 1u64
+        i += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(est)
+    out.push_str(r#"{"info":"#)
+    out.push_bytes(info_raw)
+    out.push_str(r#","messages":["#)
+    let j: u64 = start_idx
+    while j < msg_nodes.len {
+        if j > start_idx { out.push_byte(',') }
+        out.push_bytes(msg_nodes[j].raw_bytes())
+        j += 1u64
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub struct TrimJsonResult {
+    pub json: str,
+    pub trimmed_count: u64,
+    pub anchor_message_id: Option<str>,
+    pub original_bytes: u64,
+    pub trimmed_bytes: u64,
+}
+
+pub fn trim_session_to_compaction_json(
+    bytes: [u8],
+    max_bytes: u64,
+) -> TrimJsonResult fails { TeleportError } {
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => fail teleport_err(.InvalidBundle, "Invalid session JSON.")
+    }
+    let root: std.json.DocNode = doc.root()
+    let .Some(info) = root.get("info") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing info object.")
+    }
+    let .Some(messages) = root.get("messages") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing messages array.")
+    }
+
+    let nodes: Vec<std.json.DocNode> = []
+    let elems: std.json.DocElems = messages.elems()
+    while true {
+        let .Some(elem) = elems.next(messages) else { break }
+        nodes.push(elem)
+    }
+
+    let info_raw: [u8] = info.raw_bytes()
+    let orig_bytes: u64 = bytes.len
+    if orig_bytes <= max_bytes || nodes.len() == 0u64 {
+        let orig: str = std.text.from_utf8_slice(bytes) catch {
+            _ => fail teleport_err(.InvalidBundle, "Invalid UTF-8.")
+        }
+        return TrimJsonResult {
+            json: orig,
+            trimmed_count: 0u64,
+            anchor_message_id: .None,
+            original_bytes: orig_bytes,
+            trimmed_bytes: orig_bytes,
+        }
+    }
+
+    let comp_idx: Option<u64> = .None
+    let i: u64 = nodes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if doc_is_completed_compaction(nodes[i]) {
+            comp_idx = .Some(i)
+            break
+        }
+    }
+
+    let .Some(ci) = comp_idx else {
+        let orig: str = std.text.from_utf8_slice(bytes) catch {
+            _ => fail teleport_err(.InvalidBundle, "Invalid UTF-8.")
+        }
+        return TrimJsonResult {
+            json: orig,
+            trimmed_count: 0u64,
+            anchor_message_id: .None,
+            original_bytes: orig_bytes,
+            trimmed_bytes: orig_bytes,
+        }
+    }
+    if ci == 0u64 {
+        let orig: str = std.text.from_utf8_slice(bytes) catch {
+            _ => fail teleport_err(.InvalidBundle, "Invalid UTF-8.")
+        }
+        return TrimJsonResult {
+            json: orig,
+            trimmed_count: 0u64,
+            anchor_message_id: .None,
+            original_bytes: orig_bytes,
+            trimmed_bytes: orig_bytes,
+        }
+    }
+
+    if doc_compaction_keep_id(nodes[ci]) is .Some(keep_id) {
+        let k: u64 = 0u64
+        while k <= ci {
+            if doc_message_id(nodes[k]) == .Some(keep_id.clone()) && k > 0u64 {
+                let keep_json: str = emit_session_slice(info_raw, nodes.view_of(), k)
+                let kb: u64 = keep_json.len()
+                if kb <= max_bytes {
+                    return TrimJsonResult {
+                        json: keep_json,
+                        trimmed_count: k,
+                        anchor_message_id: doc_message_id(nodes[k]),
+                        original_bytes: orig_bytes,
+                        trimmed_bytes: kb,
+                    }
+                }
+                break
+            }
+            k += 1u64
+        }
+    }
+
+    let comp_json: str = emit_session_slice(info_raw, nodes.view_of(), ci)
+    let cb: u64 = comp_json.len()
+    TrimJsonResult {
+        json: comp_json,
+        trimmed_count: ci,
+        anchor_message_id: doc_message_id(nodes[ci]),
+        original_bytes: orig_bytes,
+        trimmed_bytes: cb,
+    }
+}
+
+pub struct StitchJsonResult {
+    pub json: str,
+    pub stitched_prefix_count: u64,
+}
+
+pub fn stitch_session_history_json(
+    local_bytes: [u8],
+    pulled_bytes: [u8],
+) -> StitchJsonResult fails { TeleportError } {
+    let local_doc: std.json.Doc = std.json.Doc.parse_bytes(local_bytes) catch {
+        std.json.Bad { .. } => fail teleport_err(.InvalidBundle, "Invalid local session JSON.")
+    }
+    let pulled_doc: std.json.Doc = std.json.Doc.parse_bytes(pulled_bytes) catch {
+        std.json.Bad { .. } => fail teleport_err(.InvalidBundle, "Invalid pulled session JSON.")
+    }
+    let .Some(local_msgs) = local_doc.root().get("messages") else {
+        fail teleport_err(.InvalidBundle, "Local session missing messages.")
+    }
+    let .Some(pulled_info) = pulled_doc.root().get("info") else {
+        fail teleport_err(.InvalidBundle, "Pulled session missing info.")
+    }
+    let .Some(pulled_msgs) = pulled_doc.root().get("messages") else {
+        fail teleport_err(.InvalidBundle, "Pulled session missing messages.")
+    }
+
+    let lnodes: Vec<std.json.DocNode> = []
+    let le: std.json.DocElems = local_msgs.elems()
+    while true {
+        let .Some(e) = le.next(local_msgs) else { break }
+        lnodes.push(e)
+    }
+
+    let pnodes: Vec<std.json.DocNode> = []
+    let pe: std.json.DocElems = pulled_msgs.elems()
+    while true {
+        let .Some(e) = pe.next(pulled_msgs) else { break }
+        pnodes.push(e)
+    }
+
+    if lnodes.len() == 0u64 || pnodes.len() == 0u64 {
+        let orig: str = std.text.from_utf8_slice(pulled_bytes) catch {
+            std.Malformed { .. } => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in pulled session.")
+        }
+        return StitchJsonResult { json: orig, stitched_prefix_count: 0u64 }
+    }
+
+    let .Some(first_id) = doc_message_id(pnodes[0]) else {
+        let orig: str = std.text.from_utf8_slice(pulled_bytes) catch {
+            std.Malformed { .. } => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in pulled session.")
+        }
+        return StitchJsonResult { json: orig, stitched_prefix_count: 0u64 }
+    }
+
+    let anchor_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < lnodes.len() {
+        if doc_message_id(lnodes[i]) == .Some(first_id.clone()) {
+            anchor_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+
+    let .Some(ai) = anchor_idx else {
+        let orig: str = std.text.from_utf8_slice(pulled_bytes) catch {
+            std.Malformed { .. } => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in pulled session.")
+        }
+        return StitchJsonResult { json: orig, stitched_prefix_count: 0u64 }
+    }
+    if ai == 0u64 {
+        let orig: str = std.text.from_utf8_slice(pulled_bytes) catch {
+            std.Malformed { .. } => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in pulled session.")
+        }
+        return StitchJsonResult { json: orig, stitched_prefix_count: 0u64 }
+    }
+
+    let pulled_ids: Set<str> = Set.new()
+    let p: u64 = 0u64
+    while p < pnodes.len() {
+        if doc_message_id(pnodes[p]) is .Some(id) {
+            let _ = pulled_ids.insert(id)
+        }
+        p += 1u64
+    }
+
+    let prefix_indices: Vec<u64> = []
+    let k: u64 = 0u64
+    while k < ai {
+        let keep: bool = match doc_message_id(lnodes[k]) {
+            .None => true
+            .Some(id) => !pulled_ids.contains(id)
+        }
+        if keep { prefix_indices.push(k) }
+        k += 1u64
+    }
+
+    if prefix_indices.len() == 0u64 {
+        let orig: str = std.text.from_utf8_slice(pulled_bytes) catch {
+            std.Malformed { .. } => fail teleport_err(.InvalidBundle, "Invalid UTF-8 in pulled session.")
+        }
+        return StitchJsonResult { json: orig, stitched_prefix_count: 0u64 }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(local_bytes.len + pulled_bytes.len)
+    out.push_str(r#"{"info":"#)
+    out.push_bytes(pulled_info.raw_bytes())
+    out.push_str(r#","messages":["#)
+    let pi: u64 = 0u64
+    while pi < prefix_indices.len() {
+        if pi > 0u64 { out.push_byte(',') }
+        out.push_bytes(lnodes[prefix_indices[pi]].raw_bytes())
+        pi += 1u64
+    }
+    let qi: u64 = 0u64
+    while qi < pnodes.len() {
+        out.push_byte(',')
+        out.push_bytes(pnodes[qi].raw_bytes())
+        qi += 1u64
+    }
+    out.push_str("]}")
+    StitchJsonResult {
+        json: std.bytes.Bytes.into_str_lossy(move out),
+        stitched_prefix_count: prefix_indices.len(),
+    }
+}
+
+pub fn normalize_cloud_branch(branch: str, head_sha: str) -> str {
+    if branch == "HEAD" {
+        let short_sha: str = head_sha[0u64..8u64].clone()
+        "teleport/detached-$short_sha"
+    } else {
+        branch.clone()
+    }
+}

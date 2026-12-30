@@ -1,0 +1,341 @@
+namespace teleport_core
+
+@derive(std.Json)
+struct ManifestFile {
+    path: str,
+    mode: u32,
+    content: str,
+}
+
+@derive(std.Json)
+struct BenchMetric {
+    name: str,
+    iters: u64,
+    input_bytes: u64,
+    min_ms: f64,
+    median_ms: f64,
+    p95_ms: f64,
+    detail: str,
+}
+
+@derive(std.Json)
+struct BenchReport {
+    runtime: str,
+    engine_info: str,
+    metrics: Vec<BenchMetric>,
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+fn write_stdout_line(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") catch {
+        std.sys.IoError { .. } => return 1u8
+    }
+    0u8
+}
+
+fn ns_to_ms(ns: u64) -> f64 {
+    ns.to_f64() / 1000000.0
+}
+
+fn summarize_samples(name: str, input_bytes: u64, mut samples: Vec<u64>, detail: str) -> BenchMetric {
+    samples.sort()
+    let n: u64 = samples.len()
+    let min_v: u64 = samples[0]
+    let med_v: u64 = samples[n / 2u64]
+    let p95_idx: u64 = if n > 1u64 { ((n - 1u64) * 95u64) / 100u64 } else { 0u64 }
+    let p95_v: u64 = samples[p95_idx]
+    BenchMetric {
+        name: name.clone(),
+        iters: n,
+        input_bytes: input_bytes,
+        min_ms: ns_to_ms(min_v),
+        median_ms: ns_to_ms(med_v),
+        p95_ms: ns_to_ms(p95_v),
+        detail: detail.clone(),
+    }
+}
+
+fn load_untracked_manifest(path: str) -> (Vec<ScannableFile>, Vec<TarEntry>, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw: str = std.sys.Fs.read_text(path)?
+    let items: Vec<ManifestFile> = std.json.decode<Vec<ManifestFile>>(raw)?
+    let scannable: Vec<ScannableFile> = Vec.with_capacity(items.len())
+    let tar_entries: Vec<TarEntry> = Vec.with_capacity(items.len())
+    let total_bytes: u64 = 0u64
+    let i: u64 = 0u64
+    while i < items.len() {
+        let content_bytes: Vec<u8> = std.bytes.of_str(items[i].content)
+        total_bytes += content_bytes.len()
+        scannable.push(ScannableFile {
+            path: items[i].path.clone(),
+            content: items[i].content.clone(),
+        })
+        tar_entries.push(TarEntry {
+            path: items[i].path.clone(),
+            content: content_bytes,
+            mode: items[i].mode,
+        })
+        i += 1u64
+    }
+    (scannable, tar_entries, total_bytes)
+}
+
+fn run_bench(fixture_dir: str, iters: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, TeleportError } {
+    let patch_text: str = std.sys.Fs.read_text("$fixture_dir/patch.diff")?
+    let (scannable, tar_entries, untracked_bytes): (Vec<ScannableFile>, Vec<TarEntry>, u64) =
+        load_untracked_manifest("$fixture_dir/untracked.json")?
+    let bundle_bytes: Vec<u8> = std.sys.Fs.read("$fixture_dir/bundle.json")?
+    let session_bytes: Vec<u8> = std.sys.Fs.read("$fixture_dir/session.json")?
+    let packed_fixture_b64: str = std.sys.Fs.read_text("$fixture_dir/untracked.b64")?
+
+    let scanner: SecretScanner = SecretScanner.new()?
+    let redactor: TranscriptRedactor = TranscriptRedactor.new()?
+    let limits: TeleportLimits = TeleportLimits {}
+    let metrics: Vec<BenchMetric> = []
+
+    // 1. scan-patch
+    let _ = scanner.scan_patch_additions(patch_text)
+    let s1: Vec<u64> = Vec.with_capacity(iters)
+    let patch_hits: u64 = 0u64
+    let i1: u64 = 0u64
+    while i1 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let hits: Vec<RejectedSecretItem> = scanner.scan_patch_additions(patch_text)
+        let t1: u64 = std.sys.Clock.now()
+        patch_hits = hits.len()
+        s1.push(t1 - t0)
+        i1 += 1u64
+    }
+    metrics.push(summarize_samples("scan-patch", patch_text.len(), mut s1, "hits=$patch_hits"))
+
+    // 2. scan-untracked
+    let _ = scanner.scan_untracked_files(scannable.view_of())
+    let s2: Vec<u64> = Vec.with_capacity(iters)
+    let untracked_hits: u64 = 0u64
+    let i2: u64 = 0u64
+    while i2 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let hits: Vec<RejectedSecretItem> = scanner.scan_untracked_files(scannable.view_of())
+        let t1: u64 = std.sys.Clock.now()
+        untracked_hits = hits.len()
+        s2.push(t1 - t0)
+        i2 += 1u64
+    }
+    metrics.push(summarize_samples("scan-untracked", untracked_bytes, mut s2, "hits=$untracked_hits"))
+
+    // 3. archive-pack
+    let _ = pack_untracked_files(tar_entries.view_of(), limits)?
+    let s3: Vec<u64> = Vec.with_capacity(iters)
+    let packed_len: u64 = 0u64
+    let i3: u64 = 0u64
+    while i3 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let res: Option<str> = pack_untracked_files(tar_entries.view_of(), limits)?
+        let t1: u64 = std.sys.Clock.now()
+        packed_len = match res {
+            .Some(s) => s.len()
+            .None => 0u64
+        }
+        s3.push(t1 - t0)
+        i3 += 1u64
+    }
+    metrics.push(summarize_samples("archive-pack", untracked_bytes, mut s3, "b64_bytes=$packed_len"))
+
+    // 4. archive-unpack
+    let _ = unpack_untracked_archive(.Some(packed_fixture_b64.clone()), limits)?
+    let s4: Vec<u64> = Vec.with_capacity(iters)
+    let unpacked_cnt: u64 = 0u64
+    let i4: u64 = 0u64
+    while i4 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let entries: Vec<TarEntry> = unpack_untracked_archive(.Some(packed_fixture_b64.clone()), limits)?
+        let t1: u64 = std.sys.Clock.now()
+        unpacked_cnt = entries.len()
+        s4.push(t1 - t0)
+        i4 += 1u64
+    }
+    metrics.push(summarize_samples("archive-unpack", packed_fixture_b64.len(), mut s4, "files=$unpacked_cnt"))
+
+    // 5. bundle-validate
+    let _ = validate_teleport_bundle_json(bundle_bytes.view_of(), limits)?
+    let s5: Vec<u64> = Vec.with_capacity(iters)
+    let msg_cnt: u64 = 0u64
+    let i5: u64 = 0u64
+    while i5 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let sum: ValidatedBundleSummary = validate_teleport_bundle_json(bundle_bytes.view_of(), limits)?
+        let t1: u64 = std.sys.Clock.now()
+        msg_cnt = sum.message_count
+        s5.push(t1 - t0)
+        i5 += 1u64
+    }
+    metrics.push(summarize_samples("bundle-validate", bundle_bytes.len(), mut s5, "messages=$msg_cnt"))
+
+    // 6. transcript-redact
+    let _ = redactor.redact_session_json(session_bytes.view_of())?
+    let s6: Vec<u64> = Vec.with_capacity(iters)
+    let redacted_cnt: u64 = 0u64
+    let i6: u64 = 0u64
+    while i6 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let res: RedactJsonResult = redactor.redact_session_json(session_bytes.view_of())?
+        let t1: u64 = std.sys.Clock.now()
+        redacted_cnt = res.redacted_count
+        s6.push(t1 - t0)
+        i6 += 1u64
+    }
+    metrics.push(summarize_samples("transcript-redact", session_bytes.len(), mut s6, "redacted=$redacted_cnt"))
+
+    // 7. transcript-trim (budget = 1 MiB)
+    let trim_budget: u64 = 1048576u64
+    let _ = trim_session_to_compaction_json(session_bytes.view_of(), trim_budget)?
+    let s7: Vec<u64> = Vec.with_capacity(iters)
+    let trimmed_cnt: u64 = 0u64
+    let i7: u64 = 0u64
+    while i7 < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let res: TrimJsonResult = trim_session_to_compaction_json(session_bytes.view_of(), trim_budget)?
+        let t1: u64 = std.sys.Clock.now()
+        trimmed_cnt = res.trimmed_count
+        s7.push(t1 - t0)
+        i7 += 1u64
+    }
+    metrics.push(summarize_samples("transcript-trim", session_bytes.len(), mut s7, "trimmed=$trimmed_cnt"))
+
+    let report: BenchReport = BenchReport {
+        runtime: "blood 0.0.28 (--release)",
+        engine_info: scanner.engine_info(),
+        metrics: metrics,
+    }
+    std.json.encode(report)
+}
+
+@derive(std.Json)
+struct ParityUnpackEntry {
+    path: str,
+    mode: u32,
+    content: str,
+}
+
+@derive(std.Json)
+struct ParityRedactOut {
+    redacted_count: u64,
+    json: str,
+}
+
+@derive(std.Json)
+struct ParityTrimOut {
+    trimmed_count: u64,
+    anchor_message_id: Option<str>,
+    original_bytes: u64,
+    trimmed_bytes: u64,
+    json: str,
+}
+
+@derive(std.Json)
+struct ParityValidateOut {
+    ok: bool,
+    code: Option<str>,
+    session_id: Option<str>,
+    message_count: u64,
+}
+
+fn run_parity(op: str, input_path: str, arg2: Option<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, TeleportError } {
+    if op == "scan-patch" {
+        let scanner: SecretScanner = SecretScanner.new()?
+        let text: str = std.sys.Fs.read_text(input_path)?
+        let hits: Vec<RejectedSecretItem> = scanner.scan_patch_additions(text)
+        return std.json.encode(hits)
+    }
+    if op == "scan-untracked" {
+        let scanner: SecretScanner = SecretScanner.new()?
+        let (scannable, _t, _b): (Vec<ScannableFile>, Vec<TarEntry>, u64) = load_untracked_manifest(input_path)?
+        let hits: Vec<RejectedSecretItem> = scanner.scan_untracked_files(scannable.view_of())
+        return std.json.encode(hits)
+    }
+    if op == "pack" {
+        let (_s, tar_entries, _b): (Vec<ScannableFile>, Vec<TarEntry>, u64) = load_untracked_manifest(input_path)?
+        let packed: Option<str> = pack_untracked_files(tar_entries.view_of(), TeleportLimits {})?
+        return packed ?? ""
+    }
+    if op == "unpack" {
+        let b64: str = std.sys.Fs.read_text(input_path)?
+        let entries: Vec<TarEntry> = unpack_untracked_archive(.Some(b64), TeleportLimits {})?
+        let out: Vec<ParityUnpackEntry> = Vec.with_capacity(entries.len())
+        let i: u64 = 0u64
+        while i < entries.len() {
+            let txt: str = std.text.from_utf8_slice(entries[i].content.view_of())?
+            out.push(ParityUnpackEntry { path: entries[i].path.clone(), mode: entries[i].mode, content: txt })
+            i += 1u64
+        }
+        return std.json.encode(out)
+    }
+    if op == "validate-bundle" {
+        let bs: Vec<u8> = std.sys.Fs.read(input_path)?
+        let res = try validate_teleport_bundle_json(bs.view_of(), TeleportLimits {})
+        return match res {
+            .Ok(s) => std.json.encode(ParityValidateOut { ok: true, code: .None, session_id: .Some(s.session_id), message_count: s.message_count })
+            .Err(e) => std.json.encode(ParityValidateOut { ok: false, code: .Some(e.code.as_str()), session_id: .None, message_count: 0u64 })
+        }
+    }
+    if op == "redact" {
+        let redactor: TranscriptRedactor = TranscriptRedactor.new()?
+        let bs: Vec<u8> = std.sys.Fs.read(input_path)?
+        let res: RedactJsonResult = redactor.redact_session_json(bs.view_of())?
+        return std.json.encode(ParityRedactOut { redacted_count: res.redacted_count, json: res.json })
+    }
+    if op == "trim" {
+        let bs: Vec<u8> = std.sys.Fs.read(input_path)?
+        let budget: u64 = match arg2 {
+            .Some(s) => parse_u64_or(s, 1048576u64)
+            .None => 1048576u64
+        }
+        let res: TrimJsonResult = trim_session_to_compaction_json(bs.view_of(), budget)?
+        return std.json.encode(ParityTrimOut {
+            trimmed_count: res.trimmed_count,
+            anchor_message_id: res.anchor_message_id,
+            original_bytes: res.original_bytes,
+            trimmed_bytes: res.trimmed_bytes,
+            json: res.json,
+        })
+    }
+    fail teleport_err(.InvalidArguments, "Unknown parity op: $op")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        if args.len() == 0u64 || args[0] == "--version" {
+            return write_stdout_line("teleport-core 0.1.0 (blood)")
+        }
+        if args[0] == "bench" && args.len() >= 2u64 {
+            let iters: u64 = if args.len() >= 3u64 { parse_u64_or(args[2], 15u64) } else { 15u64 }
+            let out: Option<str> = try run_bench(args[1], iters)
+            match out {
+                .Some(json) => return write_stdout_line(json)
+                .None => {
+                    std.sys.Stdio.eprintln("bench error")
+                    return 1u8
+                }
+            }
+        }
+        if args[0] == "parity" && args.len() >= 3u64 {
+            let arg2: Option<str> = if args.len() >= 4u64 { .Some(args[3].clone()) } else { .None }
+            let out: Option<str> = try run_parity(args[1], args[2], arg2)
+            match out {
+                .Some(text) => return write_stdout_line(text)
+                .None => {
+                    std.sys.Stdio.eprintln("parity error")
+                    return 1u8
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("usage: teleport_core [--version | bench <fixture_dir> [iters] | parity <op> <file> [arg]]")
+        2u8
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "teleport_core"
+    version: "0.1.0"
+    entry: "teleport_core.main"
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "verify", source: .Blood }]
+}

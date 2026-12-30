@@ -1,5 +1,33 @@
 # @sibylline-labs/opencode-teleport
 
+> **Experimental Branch (`spike/blood-core-benchmark`) — [Blood](https://blood-lang.org/) Core Port & Benchmark**
+>
+> This branch ports `src/core/` (secret scanner, POSIX ustar+gzip archive codec, `teleport-bundle@1` validation, transcript redaction/compaction trimming, model catalog resolution, and the single-writer lease FSM) to **[Blood](https://blood-lang.org/) `0.0.28`** under [`native/teleport_core/`](native/teleport_core/), with **100% verified cross-runtime parity** against Bun `1.5.0` and an **exhaustive `verify` model check** proving no dual-writer lease state is reachable.
+>
+> **Not for production release yet:** Blood is early pre-alpha with unaudited TLS/crypto, and OpenCode V2 plugins (`src/plugin/`) must remain JS/TS. This branch is a reproducible benchmark & formal-verification spike.
+>
+> ### Headline Numbers (macOS arm64 · Blood `0.0.28 --release` vs Bun `1.5.0` · 21 iters + warmup)
+>
+> | Workload | Input | Bun med | Blood med | Speedup |
+> |---|---:|---:|---:|---:|
+> | `teleport --version` (cold CLI spawn, 25×) | — | 48.93 ms | **1.53 ms** | **31.9×** |
+> | `scan-untracked` (real repo: 116 files) | 708 KB | 3.18 ms | **0.35 ms** | **9.1×** |
+> | `scan-untracked` (stress: 60 files, SIMD Teddy) | 6.19 MB | 12.07 ms | **1.52 ms** | **7.9×** |
+> | `transcript-redact` (300 msgs, 15 secrets) | 4.88 MB | 12.00 ms | **1.59 ms** | **7.6×** |
+> | `transcript-trim` (300 → 60 msgs) | 4.88 MB | 1.25 ms | **0.31 ms** | **4.0×** |
+> | `scan-patch` (40-file unified diff) | 2.29 MB | 5.68 ms | **1.95 ms** | **2.9×** |
+> | `archive-unpack` (base64 + gunzip + ustar) | 0.29 MB | 1.11 ms | **0.93 ms** | **1.2×** |
+> | `bundle-validate` (`teleport-bundle@1` JSON) | 6.69 MB | **1.18 ms** | 1.39 ms | **0.85×** |
+> | `archive-pack` (ustar + gzip L6 + base64) | 6.19 MB | **7.77 ms** | 10.92 ms | **0.71×** |
+>
+> **Takeaway:** Pure CPU hot paths (secret scanning, transcript redaction/trim) and cold CLI startup see **3×–32×** uplift in a 1.3 MB zero-runtime binary, plus built-in `verify` formal proofs on the single-writer lease protocol ([`native/teleport_core/core_tests.blood`](native/teleport_core/core_tests.blood)). End-to-end `teleport push`/`pull` latency remains I/O-bound (`git`, `opencode serve` HTTP, Rex tunnels, cloud polling), and Bun's native C `node:zlib` beats pure-Blood gzip compression (~1.4×–1.8× faster; Blood's gzip output is ~0.4% smaller on real code).
+>
+> **Reproduce locally** (requires [Blood `0.0.28`](https://blood-lang.org/), Clang 16+, and Bun):
+> ```bash
+> (cd native/teleport_core && blood check && blood test && blood build --release -o ./teleport_core)
+> bun scripts/bench-blood-core.ts 21
+> ```
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20Plugin%20%2B%20CLI-0ea5e9.svg)](https://opencode.ai)
 

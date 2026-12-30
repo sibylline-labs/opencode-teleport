@@ -1,0 +1,491 @@
+namespace teleport_core
+
+pub const HIGH_ENTROPY_THRESHOLD: f64 = 3.5
+pub const MIN_SECRET_VALUE_LENGTH: u64 = 20u64
+
+pub struct ScannableFile {
+    pub path: str,
+    pub content: str,
+}
+
+struct ContentRuleSpec {
+    id: str,
+    reason: str,
+    matcher: regex.Matcher,
+}
+
+pub struct SecretScanner {
+    combined: regex.Matcher,
+    rules: Vec<ContentRuleSpec>,
+    assignment: regex.Matcher,
+}
+
+fn compile_byte_regex(pattern: str) -> regex.Matcher fails { TeleportError } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { unicode: false }) catch {
+        _ => fail teleport_err(.InvalidArguments, "Failed to compile regex pattern.")
+    }
+}
+
+pub fn SecretScanner.new() -> SecretScanner fails { TeleportError } {
+    let p_pem: str = r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
+    let p_aws: str = r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    let p_gh: str = r"\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,})\b"
+    let p_ant: str = r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"
+    let p_oai: str = r"\bsk-(?:proj-|live-)?[A-Za-z0-9_-]{24,}\b"
+    let p_stripe: str = r"\b(?:sk|rk)_live_[0-9A-Za-z]{24,}\b"
+    let p_slack: str = r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"
+    let p_lin: str = r"\blin_api_[A-Za-z0-9]{20,}\b"
+    let p_goog: str = r"\bAIza[0-9A-Za-z_-]{35}\b"
+    let p_npm: str = r"\bnpm_[A-Za-z0-9]{36}\b"
+
+    let combined_pat: str = "(?:$p_pem)|(?:$p_aws)|(?:$p_gh)|(?:$p_ant)|(?:$p_oai)|(?:$p_stripe)|(?:$p_slack)|(?:$p_lin)|(?:$p_goog)|(?:$p_npm)"
+
+    let rules: Vec<ContentRuleSpec> = []
+    rules.push(ContentRuleSpec { id: "pem-private-key", reason: "PEM private key header detected", matcher: compile_byte_regex(p_pem)? })
+    rules.push(ContentRuleSpec { id: "aws-access-key", reason: "AWS access key ID detected", matcher: compile_byte_regex(p_aws)? })
+    rules.push(ContentRuleSpec { id: "github-token", reason: "GitHub personal/app token detected", matcher: compile_byte_regex(p_gh)? })
+    rules.push(ContentRuleSpec { id: "anthropic-api-key", reason: "Anthropic API key detected", matcher: compile_byte_regex(p_ant)? })
+    rules.push(ContentRuleSpec { id: "openai-api-key", reason: "OpenAI-style API key detected", matcher: compile_byte_regex(p_oai)? })
+    rules.push(ContentRuleSpec { id: "stripe-live-key", reason: "Stripe live secret key detected", matcher: compile_byte_regex(p_stripe)? })
+    rules.push(ContentRuleSpec { id: "slack-token", reason: "Slack API token detected", matcher: compile_byte_regex(p_slack)? })
+    rules.push(ContentRuleSpec { id: "linear-api-key", reason: "Linear API key detected", matcher: compile_byte_regex(p_lin)? })
+    rules.push(ContentRuleSpec { id: "google-api-key", reason: "Google API key detected", matcher: compile_byte_regex(p_goog)? })
+    rules.push(ContentRuleSpec { id: "npm-token", reason: "npm authentication token detected", matcher: compile_byte_regex(p_npm)? })
+
+    let assign_pat: str = r"(?i)(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|password|passwd|bearer)[ \t\f\v]*[:=][ \t\f\v]*[\x22']?([A-Za-z0-9+/=_-]{20,})[\x22']?"
+
+    SecretScanner {
+        combined: compile_byte_regex(combined_pat)?,
+        rules: rules,
+        assignment: compile_byte_regex(assign_pat)?,
+    }
+}
+
+fn normalize_scan_path(path: str) -> (str, str) {
+    let raw: str = path.replace("\\", "/")
+    let bs: [u8] = raw
+    let start: u64 = 0u64
+    if bs.len >= 2u64 && bs[0] == '.' && bs[1] == '/' {
+        start = 2u64
+        while start < bs.len && bs[start] == '/' {
+            start += 1u64
+        }
+    }
+    let normalized: str = if start == 0u64 { raw } else { raw[start..bs.len].clone() }
+    let nb: [u8] = normalized
+    let last_slash: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < nb.len {
+        if nb[i] == '/' { last_slash = .Some(i) }
+        i += 1u64
+    }
+    let base_name: str = match last_slash {
+        .Some(pos) => normalized[pos + 1u64..nb.len].clone()
+        .None => normalized.clone()
+    }
+    (normalized, base_name)
+}
+
+fn is_allowed_dotenv_template(base: str) -> bool {
+    base == ".env.example" || base == ".env.sample" || base == ".env.template" || base == ".env.dist"
+}
+
+fn is_private_key_filename(base_lower: str) -> bool {
+    if base_lower.ends_with(".pem")
+        || base_lower.ends_with(".key")
+        || base_lower.ends_with(".p12")
+        || base_lower.ends_with(".pfx")
+        || base_lower.ends_with(".jks")
+    {
+        return true
+    }
+    base_lower == "id_rsa" || base_lower == "id_rsa.priv"
+        || base_lower == "id_ed25519" || base_lower == "id_ed25519.priv"
+        || base_lower == "id_ecdsa" || base_lower == "id_ecdsa.priv"
+        || base_lower == "id_dsa" || base_lower == "id_dsa.priv"
+}
+
+fn is_credential_config_filename(base: str, base_lower: str) -> bool {
+    if base == ".npmrc" || base == ".netrc" || base == ".pypirc" || base == "credentials.json" {
+        return true
+    }
+    if (base_lower.starts_with("service-account") || base_lower.starts_with("service_account"))
+        && base_lower.ends_with(".json")
+    {
+        return true
+    }
+    base_lower.contains("kubeconfig")
+}
+
+pub fn scan_filename_for_secrets(path: str) -> Vec<RejectedSecretItem> {
+    let (normalized, base): (str, str) = normalize_scan_path(path)
+    let base_lower: str = std.text.ascii_lower_str(base)
+    let hits: Vec<RejectedSecretItem> = []
+
+    if (base == ".env" || base.starts_with(".env.")) && !is_allowed_dotenv_template(base) {
+        hits.push(RejectedSecretItem {
+            path: normalized.clone(),
+            rule_id: "dotenv-file",
+            reason: "Environment secret file is refused by default",
+            line: .None,
+        })
+    }
+    if base == ".secret.env" || base.ends_with(".secret.env") {
+        hits.push(RejectedSecretItem {
+            path: normalized.clone(),
+            rule_id: "secret-env-file",
+            reason: "Secret env file (.secret.env) is refused",
+            line: .None,
+        })
+    }
+    if base == ".dev-credentials" || base == ".dev.vars" || base.starts_with(".dev.vars.") {
+        hits.push(RejectedSecretItem {
+            path: normalized.clone(),
+            rule_id: "dev-credentials-file",
+            reason: "Local credential store (.dev-credentials / .dev.vars) is refused",
+            line: .None,
+        })
+    }
+    if is_private_key_filename(base_lower) {
+        hits.push(RejectedSecretItem {
+            path: normalized.clone(),
+            rule_id: "private-key-file",
+            reason: "Private key or certificate bundle filename is refused",
+            line: .None,
+        })
+    }
+    if is_credential_config_filename(base, base_lower) {
+        hits.push(RejectedSecretItem {
+            path: normalized,
+            rule_id: "credential-config-file",
+            reason: "Package/cloud credential file is refused",
+            line: .None,
+        })
+    }
+    hits
+}
+
+pub fn shannon_entropy(value: str) -> f64 {
+    let bs: [u8] = value
+    if bs.len == 0u64 { return 0.0 }
+    // Fast path: ASCII-only strings (all secret candidates are [A-Za-z0-9+/=_-])
+    let counts: [u32; 256] = [0u32; 256]
+    let ascii: bool = true
+    let i: u64 = 0u64
+    while i < bs.len {
+        let b: u8 = bs[i]
+        if b >= 128u8 {
+            ascii = false
+            break
+        }
+        counts[b.to_u64()] += 1u32
+        i += 1u64
+    }
+    if ascii {
+        let total: f64 = bs.len.to_f64()
+        let entropy: f64 = 0.0
+        let c: u64 = 0u64
+        while c < 128u64 {
+            let cnt: u32 = counts[c]
+            if cnt > 0u32 {
+                let p: f64 = cnt.to_f64() / total
+                entropy -= p * std.f64.log2(p)
+            }
+            c += 1u64
+        }
+        return entropy
+    }
+    // Unicode fallback
+    let ucounts: Map<u32, u32> = Map.new()
+    let char_count: u64 = 0u64
+    for ch in value.chars() {
+        let cp: u32 = ch
+        let prev: u32 = ucounts.lookup(cp) ?? 0u32
+        ucounts.insert(cp, prev + 1u32)
+        char_count += 1u64
+    }
+    let total_f: f64 = char_count.to_f64()
+    let ent: f64 = 0.0
+    ucounts.for_each { _k, cnt =>
+        let p: f64 = cnt.to_f64() / total_f
+        ent -= p * std.f64.log2(p)
+    }
+    ent
+}
+
+fn is_placeholder_candidate(candidate: str) -> bool {
+    let lower: str = std.text.ascii_lower_str(candidate)
+    lower.starts_with("example")
+        || lower.starts_with("sample")
+        || lower.starts_with("placeholder")
+        || lower.starts_with("changeme")
+        || lower.starts_with("your_")
+        || lower.starts_with("your-")
+        || lower.starts_with("dummy")
+        || lower.starts_with("test_")
+        || lower.starts_with("test-")
+        || lower.starts_with("xxx")
+        || lower.starts_with("000")
+        || lower.starts_with("111")
+}
+
+pub fn SecretScanner.has_high_entropy_assignment_scratch(
+    s: SecretScanner,
+    line: str,
+    mut scratch: regex.Scratch,
+) -> bool {
+    let lb: [u8] = line
+    let has_sep: bool = false
+    let k: u64 = 0u64
+    while k < lb.len {
+        if lb[k] == '=' || lb[k] == ':' {
+            has_sep = true
+            break
+        }
+        k += 1u64
+    }
+    if !has_sep { return false }
+
+    let pos: u64 = 0u64
+    while pos < lb.len {
+        let .Some(sp) = s.assignment.find_bytes_at_scratch(lb, pos, mut scratch) else { return false }
+        if s.assignment.captures_bytes_span_scratch(lb, sp, mut scratch) is .Some(caps) {
+            if caps.group(1u64) is .Some((lo, hi)) {
+                if hi - lo >= MIN_SECRET_VALUE_LENGTH {
+                    let candidate: str = line[lo..hi]
+                    if !is_placeholder_candidate(candidate) && shannon_entropy(candidate) >= HIGH_ENTROPY_THRESHOLD {
+                        return true
+                    }
+                }
+            }
+        }
+        pos = if sp.hi > sp.lo { sp.hi } else { sp.lo + 1u64 }
+    }
+    false
+}
+
+pub fn SecretScanner.has_high_entropy_assignment(s: SecretScanner, line: str) -> bool {
+    let scratch: regex.Scratch = s.assignment.scratch()
+    s.has_high_entropy_assignment_scratch(line, mut scratch)
+}
+
+fn scan_line_into(
+    s: SecretScanner,
+    normalized_path: str,
+    line_text: str,
+    line_num: u64,
+    mut comb_scratch: regex.Scratch,
+    mut assign_scratch: regex.Scratch,
+    mut hits: Vec<RejectedSecretItem>,
+) {
+    let lb: [u8] = line_text
+    if s.combined.is_match_bytes_at_scratch(lb, 0u64, mut comb_scratch) {
+        let ri: u64 = 0u64
+        while ri < s.rules.len() {
+            if regex.is_match_bytes(s.rules[ri].matcher, lb) {
+                hits.push(RejectedSecretItem {
+                    path: normalized_path.clone(),
+                    rule_id: s.rules[ri].id.clone(),
+                    reason: s.rules[ri].reason.clone(),
+                    line: .Some(line_num),
+                })
+            }
+            ri += 1u64
+        }
+    }
+    if s.has_high_entropy_assignment_scratch(line_text, mut assign_scratch) {
+        hits.push(RejectedSecretItem {
+            path: normalized_path.clone(),
+            rule_id: "high-entropy-secret",
+            reason: "High-entropy credential assignment detected",
+            line: .Some(line_num),
+        })
+    }
+}
+
+fn line_bounds_at(tb: [u8], pos: u64) -> (u64, u64) {
+    let start: u64 = pos
+    while start > 0u64 && tb[start - 1u64] != '\n' {
+        start -= 1u64
+    }
+    let end: u64 = pos
+    while end < tb.len && tb[end] != '\n' {
+        end += 1u64
+    }
+    let trimmed_end: u64 = if end > start && tb[end - 1u64] == '\r' { end - 1u64 } else { end }
+    (start, trimmed_end)
+}
+
+fn count_newlines(tb: [u8], from: u64, to: u64) -> u64 {
+    let cnt: u64 = 0u64
+    let i: u64 = from
+    while i < to {
+        if tb[i] == '\n' { cnt += 1u64 }
+        i += 1u64
+    }
+    cnt
+}
+
+pub fn SecretScanner.scan_text(s: SecretScanner, path: str, text: str) -> Vec<RejectedSecretItem> {
+    let (normalized, _base): (str, str) = normalize_scan_path(path)
+    let tb: [u8] = text
+    if tb.len == 0u64 { return [] }
+
+    // Collect distinct candidate line starts from whole-buffer SIMD Teddy passes
+    let cand_starts: Vec<u64> = []
+    let comb_scratch: regex.Scratch = s.combined.scratch()
+    let pos: u64 = 0u64
+    while pos < tb.len {
+        let .Some(sp) = s.combined.find_bytes_at_scratch(tb, pos, mut comb_scratch) else { break }
+        let (ls, le): (u64, u64) = line_bounds_at(tb, sp.lo)
+        cand_starts.push(ls)
+        pos = if le < tb.len && tb[le] == '\r' { le + 2u64 } else { le + 1u64 }
+    }
+
+    let assign_scratch: regex.Scratch = s.assignment.scratch()
+    pos = 0u64
+    while pos < tb.len {
+        let .Some(sp) = s.assignment.find_bytes_at_scratch(tb, pos, mut assign_scratch) else { break }
+        let (ls, le): (u64, u64) = line_bounds_at(tb, sp.lo)
+        cand_starts.push(ls)
+        pos = if le < tb.len && tb[le] == '\r' { le + 2u64 } else { le + 1u64 }
+    }
+
+    if cand_starts.len() == 0u64 { return [] }
+    cand_starts.sort()
+
+    // Deduplicate candidate line starts and scan each candidate line in exact order
+    let hits: Vec<RejectedSecretItem> = []
+    let prev_pos: u64 = 0u64
+    let line_num: u64 = 1u64
+    let ci: u64 = 0u64
+    while ci < cand_starts.len() {
+        let ls: u64 = cand_starts[ci]
+        if ci > 0u64 && ls == cand_starts[ci - 1u64] {
+            ci += 1u64
+            continue
+        }
+        line_num += count_newlines(tb, prev_pos, ls)
+        prev_pos = ls
+        let (_s2, le): (u64, u64) = line_bounds_at(tb, ls)
+        let line_str: str = text[ls..le]
+        scan_line_into(s, normalized, line_str, line_num, mut comb_scratch, mut assign_scratch, mut hits)
+        ci += 1u64
+    }
+    hits
+}
+
+pub fn SecretScanner.scan_untracked_files(s: SecretScanner, files: [ScannableFile]) -> Vec<RejectedSecretItem> {
+    let findings: Vec<RejectedSecretItem> = []
+    let i: u64 = 0u64
+    while i < files.len {
+        let fn_hits: Vec<RejectedSecretItem> = scan_filename_for_secrets(files[i].path)
+        for h in fn_hits { findings.push(h.clone()) }
+        let txt_hits: Vec<RejectedSecretItem> = s.scan_text(files[i].path, files[i].content)
+        for h in txt_hits { findings.push(h.clone()) }
+        i += 1u64
+    }
+    findings
+}
+
+fn parse_hunk_new_start(line: str) -> u64 {
+    let bs: [u8] = line
+    let i: u64 = 0u64
+    while i < bs.len {
+        if bs[i] == '+' {
+            let j: u64 = i + 1u64
+            if j < bs.len && bs[j] >= '0' && bs[j] <= '9' {
+                let val: u64 = 0u64
+                while j < bs.len && bs[j] >= '0' && bs[j] <= '9' {
+                    val = val * 10u64 + (bs[j] - '0').to_u64()
+                    j += 1u64
+                }
+                return if val > 0u64 { val - 1u64 } else { 0u64 }
+            }
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+pub fn SecretScanner.scan_patch_additions(s: SecretScanner, patch: str) -> Vec<RejectedSecretItem> {
+    let pb: [u8] = patch
+    if pb.len == 0u64 { return [] }
+    let findings: Vec<RejectedSecretItem> = []
+    let comb_scratch: regex.Scratch = s.combined.scratch()
+    let assign_scratch: regex.Scratch = s.assignment.scratch()
+
+    // Whole-buffer SIMD Teddy pre-pass to find only candidate `+` lines
+    let cand_starts: Vec<u64> = []
+    let pos: u64 = 0u64
+    while pos < pb.len {
+        let .Some(sp) = s.combined.find_bytes_at_scratch(pb, pos, mut comb_scratch) else { break }
+        let (ls, le): (u64, u64) = line_bounds_at(pb, sp.lo)
+        if pb[ls] == '+' && !(le - ls >= 3u64 && pb[ls + 1u64] == '+' && pb[ls + 2u64] == '+') {
+            cand_starts.push(ls)
+        }
+        pos = if le < pb.len && pb[le] == '\r' { le + 2u64 } else { le + 1u64 }
+    }
+    pos = 0u64
+    while pos < pb.len {
+        let .Some(sp) = s.assignment.find_bytes_at_scratch(pb, pos, mut assign_scratch) else { break }
+        let (ls, le): (u64, u64) = line_bounds_at(pb, sp.lo)
+        if pb[ls] == '+' && !(le - ls >= 3u64 && pb[ls + 1u64] == '+' && pb[ls + 2u64] == '+') {
+            cand_starts.push(ls)
+        }
+        pos = if le < pb.len && pb[le] == '\r' { le + 2u64 } else { le + 1u64 }
+    }
+    cand_starts.sort()
+
+    // Deduplicate candidate starts in place into unique_cands
+    let unique_cands: Vec<u64> = []
+    let u: u64 = 0u64
+    while u < cand_starts.len() {
+        if u == 0u64 || cand_starts[u] != cand_starts[u - 1u64] {
+            unique_cands.push(cand_starts[u])
+        }
+        u += 1u64
+    }
+
+    let current_path: str = "<patch>"
+    let current_line: u64 = 0u64
+    let ci: u64 = 0u64
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= pb.len {
+        if i == pb.len || pb[i] == '\n' {
+            let line_end: u64 = if i > line_start && pb[i - 1u64] == '\r' { i - 1u64 } else { i }
+            let len: u64 = line_end - line_start
+            if len >= 6u64
+                && pb[line_start] == '+'
+                && pb[line_start + 1u64] == '+'
+                && pb[line_start + 2u64] == '+'
+                && pb[line_start + 3u64] == ' '
+                && pb[line_start + 4u64] == 'b'
+                && pb[line_start + 5u64] == '/'
+            {
+                current_path = patch[line_start + 6u64..line_end].clone()
+                let fn_hits: Vec<RejectedSecretItem> = scan_filename_for_secrets(current_path)
+                for h in fn_hits { findings.push(h.clone()) }
+            } else if len >= 3u64 && pb[line_start] == '@' && pb[line_start + 1u64] == '@' && pb[line_start + 2u64] == ' ' {
+                current_line = parse_hunk_new_start(patch[line_start..line_end])
+            } else if len >= 1u64 && pb[line_start] == '+' && !(len >= 3u64 && pb[line_start + 1u64] == '+' && pb[line_start + 2u64] == '+') {
+                current_line += 1u64
+                if ci < unique_cands.len() && unique_cands[ci] == line_start {
+                    let added: str = patch[line_start + 1u64..line_end]
+                    scan_line_into(s, current_path, added, current_line, mut comb_scratch, mut assign_scratch, mut findings)
+                    ci += 1u64
+                }
+            } else if !(len >= 1u64 && pb[line_start] == '-') {
+                current_line += 1u64
+            }
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    findings
+}
+
+pub fn SecretScanner.engine_info(s: SecretScanner) -> str {
+    "combined(dfa=${s.combined.has_flat_dfa()},teddy=${s.combined.has_teddy()},pike=${s.combined.uses_pike()}) assign(dfa=${s.assignment.has_flat_dfa()},teddy=${s.assignment.has_teddy()},pike=${s.assignment.uses_pike()})"
+}

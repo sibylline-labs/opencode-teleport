@@ -1,0 +1,414 @@
+namespace teleport_core
+
+pub const BLOCK_SIZE: u64 = 512u64
+pub const BINARY_PROBE_BYTES: u64 = 8192u64
+pub const TAR_OVERHEAD_PER_FILE: u64 = 1024u64
+pub const TAR_TRAILER_BYTES: u64 = 2048u64
+
+pub const DEFAULT_MAX_GIT_BUNDLE_BYTES: u64 = 26214400u64
+pub const DEFAULT_MAX_UNTRACKED_TOTAL_BYTES: u64 = 10485760u64
+pub const DEFAULT_MAX_UNTRACKED_FILE_BYTES: u64 = 5242880u64
+pub const DEFAULT_MAX_PATCH_BYTES: u64 = 10485760u64
+
+@derive(Copy, Eq)
+pub struct TeleportLimits {
+    pub max_git_bundle_bytes: u64 = DEFAULT_MAX_GIT_BUNDLE_BYTES,
+    pub max_untracked_total_bytes: u64 = DEFAULT_MAX_UNTRACKED_TOTAL_BYTES,
+    pub max_untracked_file_bytes: u64 = DEFAULT_MAX_UNTRACKED_FILE_BYTES,
+    pub max_patch_bytes: u64 = DEFAULT_MAX_PATCH_BYTES,
+}
+
+@derive(Eq)
+pub struct TarEntry {
+    pub path: str,
+    pub content: Vec<u8>,
+    pub mode: u32,
+}
+
+pub fn is_binary_content(bytes: [u8]) -> bool {
+    let limit: u64 = if bytes.len < BINARY_PROBE_BYTES { bytes.len } else { BINARY_PROBE_BYTES }
+    let i: u64 = 0u64
+    while i < limit {
+        if bytes[i] == 0u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+pub fn validate_safe_relative_path(raw_path: str) -> str fails { TeleportError } {
+    let bs: [u8] = raw_path
+    if bs.len == 0u64 {
+        fail teleport_err(.UnsafeArchiveEntry, "Archive entry path contains forbidden characters.")
+    }
+    let i: u64 = 0u64
+    while i < bs.len {
+        if bs[i] == 0u8 || bs[i] == '\\' {
+            fail teleport_err(.UnsafeArchiveEntry, "Archive entry path contains forbidden characters.")
+        }
+        i += 1u64
+    }
+    if bs[0] == '/' {
+        fail teleport_err(.UnsafeArchiveEntry, "Archive entry must be a relative path.")
+    }
+    if bs.len >= 2u64 && ((bs[0] >= 'A' && bs[0] <= 'Z') || (bs[0] >= 'a' && bs[0] <= 'z')) && bs[1] == ':' {
+        fail teleport_err(.UnsafeArchiveEntry, "Archive entry must be a relative path.")
+    }
+
+    // Strip leading ./+
+    let start: u64 = 0u64
+    if bs.len >= 2u64 && bs[0] == '.' && bs[1] == '/' {
+        start = 2u64
+        while start < bs.len && bs[start] == '/' {
+            start += 1u64
+        }
+    }
+    if start >= bs.len {
+        fail teleport_err(.UnsafeArchiveEntry, "Archive entry contains unsafe path segment.")
+    }
+
+    // Validate segments: no empty, ".", "..", and first segment != ".git"
+    let seg_start: u64 = start
+    let seg_idx: u64 = 0u64
+    let pos: u64 = start
+    while pos <= bs.len {
+        if pos == bs.len || bs[pos] == '/' {
+            let seg_len: u64 = pos - seg_start
+            if seg_len == 0u64 {
+                fail teleport_err(.UnsafeArchiveEntry, "Archive entry contains unsafe path segment.")
+            }
+            if seg_len == 1u64 && bs[seg_start] == '.' {
+                fail teleport_err(.UnsafeArchiveEntry, "Archive entry contains unsafe path segment.")
+            }
+            if seg_len == 2u64 && bs[seg_start] == '.' && bs[seg_start + 1u64] == '.' {
+                fail teleport_err(.UnsafeArchiveEntry, "Archive entry contains unsafe path segment.")
+            }
+            if seg_idx == 0u64 && seg_len == 4u64
+                && bs[seg_start] == '.'
+                && bs[seg_start + 1u64] == 'g'
+                && bs[seg_start + 2u64] == 'i'
+                && bs[seg_start + 3u64] == 't'
+            {
+                fail teleport_err(.UnsafeArchiveEntry, "Archive entry cannot write into .git directory.")
+            }
+            seg_idx += 1u64
+            seg_start = pos + 1u64
+        }
+        pos += 1u64
+    }
+
+    if start == 0u64 { raw_path.clone() } else { raw_path[start..bs.len].clone() }
+}
+
+fn split_ustar_name(path: str) -> (str, str) fails { TeleportError } {
+    let bs: [u8] = path
+    if bs.len <= 100u64 {
+        return (path.clone(), "")
+    }
+    let i: u64 = 0u64
+    while i < bs.len {
+        if bs[i] == '/' {
+            let prefix_len: u64 = i
+            let name_len: u64 = bs.len - i - 1u64
+            if prefix_len <= 155u64 && name_len <= 100u64 {
+                return (path[i + 1u64..bs.len].clone(), path[0u64..i].clone())
+            }
+        }
+        i += 1u64
+    }
+    fail teleport_err(.UnsafeArchiveEntry, "Untracked path exceeds POSIX ustar length limit: $path")
+}
+
+fn write_ascii(mut hdr: [u8], offset: u64, max_len: u64, value: str) {
+    let bs: [u8] = value
+    let count: u64 = if bs.len < max_len { bs.len } else { max_len }
+    let i: u64 = 0u64
+    while i < count {
+        hdr[offset + i] = bs[i]
+        i += 1u64
+    }
+}
+
+fn write_octal(mut hdr: [u8], offset: u64, length: u64, value: u64) {
+    let digits: u64 = length - 1u64
+    let v: u64 = value
+    let i: u64 = digits
+    while i > 0u64 {
+        i -= 1u64
+        hdr[offset + i] = (48u64 + (v & 7u64)).to_u8()
+        v = v >> 3u64
+    }
+    hdr[offset + digits] = 0u8
+}
+
+fn compute_checksum(hdr: [u8]) -> u64 {
+    let sum: u64 = 0u64
+    let i: u64 = 0u64
+    while i < BLOCK_SIZE {
+        if i >= 148u64 && i < 156u64 {
+            sum += 0x20u64
+        } else {
+            sum += hdr[i].to_u64()
+        }
+        i += 1u64
+    }
+    sum
+}
+
+fn read_cstring(buf: [u8], offset: u64, length: u64) -> str fails { TeleportError } {
+    let end: u64 = offset
+    let limit: u64 = offset + length
+    while end < limit && buf[end] != 0u8 {
+        end += 1u64
+    }
+    let slice: [u8] = buf[offset..end]
+    std.text.from_utf8_slice(slice) catch {
+        std.Malformed { .. } => fail teleport_err(.UnsafeArchiveEntry, "Invalid UTF-8 in tar header.")
+    }
+}
+
+fn read_octal(buf: [u8], offset: u64, length: u64) -> u64 fails { TeleportError } {
+    let raw: str = read_cstring(buf, offset, length)?
+    let trimmed: str = raw.trim()
+    let bs: [u8] = trimmed
+    if bs.len == 0u64 { return 0u64 }
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bs.len {
+        let b: u8 = bs[i]
+        if b < '0' || b > '7' {
+            fail teleport_err(.UnsafeArchiveEntry, "Invalid octal header field in tar archive.")
+        }
+        acc = (acc << 3u64) | (b - '0').to_u64()
+        i += 1u64
+    }
+    acc
+}
+
+fn is_zero_block(buf: [u8], offset: u64) -> bool {
+    let i: u64 = 0u64
+    while i < BLOCK_SIZE {
+        if buf[offset + i] != 0u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn cmp_str(a: str, b: str) -> Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let min_len: u64 = if ab.len < bb.len { ab.len } else { bb.len }
+    let i: u64 = 0u64
+    while i < min_len {
+        if ab[i] < bb[i] { return .Less }
+        if ab[i] > bb[i] { return .Greater }
+        i += 1u64
+    }
+    if ab.len < bb.len { .Less } else if ab.len > bb.len { .Greater } else { .Equal }
+}
+
+pub fn encode_ustar(entries: [TarEntry]) -> Vec<u8> fails { TeleportError } {
+    // Sort indices by path deterministically without cloning entry contents
+    let order: Vec<u64> = Vec.with_capacity(entries.len)
+    let idx: u64 = 0u64
+    while idx < entries.len {
+        order.push(idx)
+        idx += 1u64
+    }
+    order.sort_by { a, b => cmp_str(entries[a].path, entries[b].path) }
+
+    // Pre-calculate exact output size so we allocate once
+    let total_bytes: u64 = BLOCK_SIZE * 2u64
+    let k: u64 = 0u64
+    while k < order.len() {
+        let len: u64 = entries[order[k]].content.len()
+        let padded: u64 = if len == 0u64 { 0u64 } else { ((len + BLOCK_SIZE - 1u64) / BLOCK_SIZE) * BLOCK_SIZE }
+        total_bytes += BLOCK_SIZE + padded
+        k += 1u64
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total_bytes)
+    let zeros: [u8; 512] = [0u8; 512]
+
+    let j: u64 = 0u64
+    while j < order.len() {
+        let ei: u64 = order[j]
+        let safe_path: str = validate_safe_relative_path(entries[ei].path)?
+        let (name, prefix): (str, str) = split_ustar_name(safe_path)?
+        let hdr: [u8; 512] = [0u8; 512]
+        let mode: u64 = if (entries[ei].mode & 0o111u32) != 0u32 { 0o755u64 } else { 0o644u64 }
+        let content_len: u64 = entries[ei].content.len()
+
+        write_ascii(mut hdr, 0u64, 100u64, name)
+        write_octal(mut hdr, 100u64, 8u64, mode)
+        write_octal(mut hdr, 108u64, 8u64, 0u64)
+        write_octal(mut hdr, 116u64, 8u64, 0u64)
+        write_octal(mut hdr, 124u64, 12u64, content_len)
+        write_octal(mut hdr, 136u64, 12u64, 0u64)
+        let ci: u64 = 148u64
+        while ci < 156u64 {
+            hdr[ci] = 0x20u8
+            ci += 1u64
+        }
+        hdr[156] = 0x30u8
+        write_ascii(mut hdr, 257u64, 5u64, "ustar")
+        hdr[262] = 0u8
+        write_ascii(mut hdr, 263u64, 2u64, "00")
+        if prefix.len() > 0u64 {
+            write_ascii(mut hdr, 345u64, 155u64, prefix)
+        }
+
+        let chk: u64 = compute_checksum(hdr)
+        write_octal(mut hdr, 148u64, 7u64, chk)
+        hdr[154] = 0u8
+        hdr[155] = 0x20u8
+
+        out.push_bytes(hdr)
+        if content_len > 0u64 {
+            out.push_bytes(entries[ei].content.view_of())
+            let rem: u64 = content_len % BLOCK_SIZE
+            if rem != 0u64 {
+                out.push_bytes(zeros[0u64..BLOCK_SIZE - rem])
+            }
+        }
+        j += 1u64
+    }
+
+    out.push_bytes(zeros)
+    out.push_bytes(zeros)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_ustar(tar_bytes: [u8], max_total_file_bytes: u64) -> Vec<TarEntry> fails { TeleportError } {
+    let entries: Vec<TarEntry> = []
+    let seen: Set<str> = Set.new()
+    let total_file_bytes: u64 = 0u64
+    let offset: u64 = 0u64
+
+    while offset + BLOCK_SIZE <= tar_bytes.len {
+        if is_zero_block(tar_bytes, offset) { break }
+
+        let hdr: [u8] = tar_bytes[offset..offset + BLOCK_SIZE]
+        let stored_chk: u64 = read_octal(hdr, 148u64, 8u64)?
+        if stored_chk != compute_checksum(hdr) {
+            fail teleport_err(.UnsafeArchiveEntry, "Tar header checksum mismatch.")
+        }
+
+        let type_byte: u8 = hdr[156]
+        let type_flag: u8 = if type_byte == 0u8 { '0' } else { type_byte }
+        let name: str = read_cstring(hdr, 0u64, 100u64)?
+        let prefix: str = read_cstring(hdr, 345u64, 155u64)?
+        let raw_path: str = if prefix.len() > 0u64 { "$prefix/$name" } else { name }
+        let size: u64 = read_octal(hdr, 124u64, 12u64)?
+        let mode: u64 = read_octal(hdr, 100u64, 8u64)?
+
+        if type_flag == '5' {
+            let trimmed: str = strip_trailing_slashes(raw_path)
+            if trimmed.len() > 0u64 {
+                let _ = validate_safe_relative_path(trimmed)?
+            }
+            offset += BLOCK_SIZE
+            continue
+        }
+
+        if type_flag != '0' {
+            fail teleport_err(.UnsafeArchiveEntry, "Refused non-regular tar entry type.")
+        }
+
+        let safe_path: str = validate_safe_relative_path(raw_path)?
+        if seen.contains(safe_path) {
+            fail teleport_err(.UnsafeArchiveEntry, "Duplicate entry in archive: $safe_path")
+        }
+        let _ = seen.insert(safe_path.clone())
+
+        total_file_bytes += size
+        if total_file_bytes > max_total_file_bytes {
+            fail teleport_err(.SizeLimitExceeded, "Unpacked archive content exceeds $max_total_file_bytes bytes.")
+        }
+
+        let data_start: u64 = offset + BLOCK_SIZE
+        let data_end: u64 = data_start + size
+        if data_end > tar_bytes.len {
+            fail teleport_err(.UnsafeArchiveEntry, "Truncated tar archive entry.")
+        }
+
+        let content: Vec<u8> = tar_bytes[data_start..data_end].to_vec()
+        let entry_mode: u32 = if (mode & 0o111u64) != 0u64 { 0o755u32 } else { 0o644u32 }
+        entries.push(TarEntry { path: safe_path, content: content, mode: entry_mode })
+
+        let padded: u64 = ((size + BLOCK_SIZE - 1u64) / BLOCK_SIZE) * BLOCK_SIZE
+        offset = data_start + padded
+    }
+
+    entries
+}
+
+fn strip_trailing_slashes(s: str) -> str {
+    let bs: [u8] = s
+    let end: u64 = bs.len
+    while end > 0u64 && bs[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    s[0u64..end].clone()
+}
+
+pub fn pack_untracked_files(files: [TarEntry], limits: TeleportLimits) -> Option<str> fails { TeleportError } {
+    if files.len == 0u64 { return .None }
+
+    let total_bytes: u64 = 0u64
+    let has_binary: bool = false
+    let has_oversized: bool = false
+    let i: u64 = 0u64
+    while i < files.len {
+        let len: u64 = files[i].content.len()
+        if is_binary_content(files[i].content.view_of()) {
+            has_binary = true
+        }
+        if len > limits.max_untracked_file_bytes {
+            has_oversized = true
+        }
+        total_bytes += len
+        i += 1u64
+    }
+
+    if has_binary {
+        fail teleport_err(.BinaryFileRefused, "Refused binary untracked file(s).")
+    }
+    if has_oversized || total_bytes > limits.max_untracked_total_bytes {
+        fail teleport_err(.SizeLimitExceeded, "Untracked files exceed limit ($total_bytes bytes > ${limits.max_untracked_total_bytes} bytes).")
+    }
+
+    let tar_bytes: Vec<u8> = encode_ustar(files)?
+    let gz_bytes: Vec<u8> = std.compress.gzip.compress(tar_bytes.view_of())
+    .Some(std.enc.base64_str(gz_bytes.view_of(), .Standard))
+}
+
+pub fn unpack_untracked_archive(base64_archive: Option<str>, limits: TeleportLimits) -> Vec<TarEntry> fails { TeleportError } {
+    let .Some(b64) = base64_archive else { return [] }
+    let b64_bytes: [u8] = b64
+    let gz_bytes: Vec<u8> = std.enc.base64_decode_vec(b64_bytes, .Standard) catch {
+        std.Malformed { .. } => fail teleport_err(.UnsafeArchiveEntry, "Failed to decode base64 untracked archive.")
+    }
+    if gz_bytes.len() > limits.max_untracked_total_bytes {
+        fail teleport_err(.SizeLimitExceeded, "Compressed untracked archive exceeds ${limits.max_untracked_total_bytes} bytes.")
+    }
+
+    let max_tar_bytes: u64 = limits.max_untracked_total_bytes + 2048u64 * TAR_OVERHEAD_PER_FILE + TAR_TRAILER_BYTES
+    let tar_bytes: Vec<u8> = std.compress.gzip.decompress(gz_bytes.view_of(), max_tar_bytes) catch {
+        std.compress.gzip.Error.OutputTooLarge => fail teleport_err(.SizeLimitExceeded, "Decompressed untracked archive exceeds safe ceiling ($max_tar_bytes bytes).")
+        _ => fail teleport_err(.UnsafeArchiveEntry, "Failed to decompress gzip untracked archive.")
+    }
+
+    let entries: Vec<TarEntry> = decode_ustar(tar_bytes.view_of(), limits.max_untracked_total_bytes)?
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let len: u64 = entries[i].content.len()
+        if len > limits.max_untracked_file_bytes {
+            fail teleport_err(.SizeLimitExceeded, "Unpacked file exceeds per-file limit of ${limits.max_untracked_file_bytes} bytes.")
+        }
+        if is_binary_content(entries[i].content.view_of()) {
+            fail teleport_err(.BinaryFileRefused, "Refused binary file(s) in incoming archive.")
+        }
+        i += 1u64
+    }
+    entries
+}

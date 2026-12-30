@@ -1,0 +1,217 @@
+namespace teleport_core
+
+pub const TELEPORT_BUNDLE_VERSION: str = "teleport-bundle@1"
+
+@derive(Eq)
+pub struct ValidatedBundleSummary {
+    pub version: str,
+    pub branch: str,
+    pub base_sha: str,
+    pub head_sha: str,
+    pub session_id: str,
+    pub lease_id: str,
+    pub message_count: u64,
+    pub patch_bytes: u64,
+}
+
+fn assert_base64_within_limit(bs: [u8], field: str, max_decoded_bytes: u64) fails { TeleportError } {
+    let .Some(decoded_bytes) = validate_base64_and_decoded_len(bs) else {
+        fail teleport_err(.InvalidBundle, "Invalid base64 encoding in $field.")
+    }
+    if decoded_bytes > max_decoded_bytes {
+        fail teleport_err(.SizeLimitExceeded, "$field exceeds maximum size of $max_decoded_bytes bytes.")
+    }
+}
+
+fn check_optional_patch(root: std.json.DocNode, field: str, max_patch_bytes: u64) fails { TeleportError } {
+    let .Some(node) = root.get(field) else { return }
+    let .Some(s) = node.as_str() else {
+        fail teleport_err(.InvalidBundle, "bundle.$field must be a string when present.")
+    }
+    let sb: [u8] = s
+    if sb.len > max_patch_bytes {
+        fail teleport_err(.SizeLimitExceeded, "$field exceeds maximum size of $max_patch_bytes bytes.")
+    }
+}
+
+pub fn validate_teleport_bundle_json(
+    bytes: [u8],
+    limits: TeleportLimits,
+) -> ValidatedBundleSummary fails { TeleportError } {
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => fail teleport_err(.InvalidBundle, "Bundle payload must be valid JSON.")
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        fail teleport_err(.InvalidBundle, "Bundle payload must be a JSON object.")
+    }
+
+    let version: str = match root.get("version") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s
+            .None => fail teleport_err(.InvalidBundle, "Unsupported bundle version: expected $TELEPORT_BUNDLE_VERSION.")
+        }
+        .None => fail teleport_err(.InvalidBundle, "Unsupported bundle version: expected $TELEPORT_BUNDLE_VERSION.")
+    }
+    if version != TELEPORT_BUNDLE_VERSION {
+        fail teleport_err(.InvalidBundle, "Unsupported bundle version: expected $TELEPORT_BUNDLE_VERSION.")
+    }
+
+    // repo
+    let .Some(repo) = root.get("repo") else {
+        fail teleport_err(.InvalidBundle, "Missing or invalid bundle.repo object.")
+    }
+    if !repo.is_object() {
+        fail teleport_err(.InvalidBundle, "Missing or invalid bundle.repo object.")
+    }
+    let .Some(remote_url_node) = repo.get("remote_url") else {
+        fail teleport_err(.InvalidBundle, "bundle.repo.remote_url must be string or null.")
+    }
+    if !remote_url_node.is_null() && !remote_url_node.is_str() {
+        fail teleport_err(.InvalidBundle, "bundle.repo.remote_url must be string or null.")
+    }
+    let branch: str = match repo.get("branch") {
+        .Some(b) => match b.as_str() {
+            .Some(s) => s
+            .None => fail teleport_err(.InvalidBundle, "bundle.repo.branch must be a non-empty string.")
+        }
+        .None => fail teleport_err(.InvalidBundle, "bundle.repo.branch must be a non-empty string.")
+    }
+    let branch_trimmed: str = branch.trim()
+    if branch_trimmed.len() == 0u64 || branch.len() > 255u64 {
+        fail teleport_err(.InvalidBundle, "bundle.repo.branch must be a non-empty string.")
+    }
+    let base_sha_raw: str = match repo.get("base_sha") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let head_sha_raw: str = match repo.get("head_sha") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let base_sha: str = parse_commit_sha(base_sha_raw, "repo.base_sha")?
+    let head_sha: str = parse_commit_sha(head_sha_raw, "repo.head_sha")?
+
+    // lease
+    let .Some(lease) = root.get("lease") else {
+        fail teleport_err(.InvalidBundle, "Missing or invalid bundle.lease object.")
+    }
+    if !lease.is_object() {
+        fail teleport_err(.InvalidBundle, "Missing or invalid bundle.lease object.")
+    }
+    let from_host: str = match lease.get("from_host") {
+        .Some(n) => match n.as_str() {
+            .Some(s) => s
+            .None => fail teleport_err(.InvalidBundle, "bundle.lease.from_host must be a non-empty string.")
+        }
+        .None => fail teleport_err(.InvalidBundle, "bundle.lease.from_host must be a non-empty string.")
+    }
+    let fh_trimmed: str = from_host.trim()
+    if fh_trimmed.len() == 0u64 || from_host.len() > 255u64 {
+        fail teleport_err(.InvalidBundle, "bundle.lease.from_host must be a non-empty string.")
+    }
+    let issued_at: str = match lease.get("issued_at") {
+        .Some(n) => match n.as_str() {
+            .Some(s) => s
+            .None => fail teleport_err(.InvalidBundle, "bundle.lease.issued_at must be an ISO-8601 timestamp.")
+        }
+        .None => fail teleport_err(.InvalidBundle, "bundle.lease.issued_at must be an ISO-8601 timestamp.")
+    }
+    if !is_iso_timestamp(issued_at) {
+        fail teleport_err(.InvalidBundle, "bundle.lease.issued_at must be an ISO-8601 timestamp.")
+    }
+    let lease_id_raw: str = match lease.get("lease_id") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let lease_id: str = parse_lease_id(lease_id_raw, "lease.lease_id")?
+
+    // session
+    let .Some(session) = root.get("session") else {
+        fail teleport_err(.InvalidBundle, "Session payload must be an object with { info, messages }.")
+    }
+    if !session.is_object() {
+        fail teleport_err(.InvalidBundle, "Session payload must be an object with { info, messages }.")
+    }
+    let .Some(info) = session.get("info") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing info object.")
+    }
+    if !info.is_object() {
+        fail teleport_err(.InvalidBundle, "Session payload missing info object.")
+    }
+    let .Some(messages) = session.get("messages") else {
+        fail teleport_err(.InvalidBundle, "Session payload missing messages array.")
+    }
+    if !messages.is_array() {
+        fail teleport_err(.InvalidBundle, "Session payload missing messages array.")
+    }
+    let msg_count: u64 = 0u64
+    let elems: std.json.DocElems = messages.elems()
+    while true {
+        let .Some(elem) = elems.next(messages) else { break }
+        if !elem.is_object() {
+            fail teleport_err(.InvalidBundle, "Session payload missing messages array.")
+        }
+        msg_count += 1u64
+    }
+    let sid_raw: str = match info.get("id") {
+        .Some(n) => n.as_str() ?? ""
+        .None => ""
+    }
+    let session_id: str = parse_session_id(sid_raw, "session.info.id")?
+
+    // git_bundle
+    let .Some(gb_node) = root.get("git_bundle") else {
+        fail teleport_err(.InvalidBundle, "bundle.git_bundle must be base64 string or null.")
+    }
+    if gb_node.is_null() {
+        if base_sha != head_sha {
+            fail teleport_err(.InvalidBundle, "bundle.git_bundle is required when repo.base_sha differs from repo.head_sha.")
+        }
+    } else if gb_node.is_str() {
+        let .Some(gb_bytes) = gb_node.as_str_bytes() else {
+            fail teleport_err(.InvalidBundle, "bundle.git_bundle must be base64 string or null.")
+        }
+        assert_base64_within_limit(gb_bytes, "git_bundle", limits.max_git_bundle_bytes)?
+    } else {
+        fail teleport_err(.InvalidBundle, "bundle.git_bundle must be base64 string or null.")
+    }
+
+    // worktree_patch + optional staged/unstaged
+    let .Some(wp_node) = root.get("worktree_patch") else {
+        fail teleport_err(.InvalidBundle, "bundle.worktree_patch must be a string.")
+    }
+    let .Some(wp_str) = wp_node.as_str() else {
+        fail teleport_err(.InvalidBundle, "bundle.worktree_patch must be a string.")
+    }
+    let wp_bytes: [u8] = wp_str
+    if wp_bytes.len > limits.max_patch_bytes {
+        fail teleport_err(.SizeLimitExceeded, "worktree_patch exceeds maximum size of ${limits.max_patch_bytes} bytes.")
+    }
+    check_optional_patch(root, "staged_patch", limits.max_patch_bytes)?
+    check_optional_patch(root, "unstaged_patch", limits.max_patch_bytes)?
+
+    // untracked_archive
+    let .Some(ua_node) = root.get("untracked_archive") else {
+        fail teleport_err(.InvalidBundle, "bundle.untracked_archive must be base64 string or null.")
+    }
+    if ua_node.is_str() {
+        let .Some(ua_bytes) = ua_node.as_str_bytes() else {
+            fail teleport_err(.InvalidBundle, "bundle.untracked_archive must be base64 string or null.")
+        }
+        assert_base64_within_limit(ua_bytes, "untracked_archive", limits.max_untracked_total_bytes)?
+    } else if !ua_node.is_null() {
+        fail teleport_err(.InvalidBundle, "bundle.untracked_archive must be base64 string or null.")
+    }
+
+    ValidatedBundleSummary {
+        version: version,
+        branch: branch,
+        base_sha: base_sha,
+        head_sha: head_sha,
+        session_id: session_id,
+        lease_id: lease_id,
+        message_count: msg_count,
+        patch_bytes: wp_bytes.len,
+    }
+}

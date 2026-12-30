@@ -3,6 +3,8 @@ dist/
 .claude/
 .scratch/
 data/scratch/
+.bench-fixtures/
+native/teleport_core/teleport_core
 *.tgz
 .DS_Store
 .env

@@ -1,0 +1,152 @@
+namespace teleport_core
+
+fn is_id_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+fn is_lower_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+fn is_crockford_ulid_char(b: u8) -> bool {
+    (b >= '0' && b <= '9')
+        || (b >= 'A' && b <= 'H')
+        || (b >= 'J' && b <= 'K')
+        || (b >= 'M' && b <= 'N')
+        || (b >= 'P' && b <= 'T')
+        || (b >= 'V' && b <= 'Z')
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+pub fn is_run_id(value: str) -> bool {
+    let bs: [u8] = value
+    if bs.len != 26u64 { return false }
+    let i: u64 = 0u64
+    while i < 26u64 {
+        if !is_crockford_ulid_char(bs[i]) { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn parse_run_id(value: str, field: str) -> str fails { TeleportError } {
+    if !is_run_id(value) {
+        fail teleport_err(.InvalidArguments, "Invalid $field: expected 26-character Crockford ULID.")
+    }
+    value.clone()
+}
+
+pub fn parse_session_id(value: str, field: str) -> str fails { TeleportError } {
+    let bs: [u8] = value
+    if bs.len < 12u64 || bs.len > 132u64 {
+        fail teleport_err(.InvalidArguments, "Invalid $field: expected ses_<id> format.")
+    }
+    if bs[0] != 's' || bs[1] != 'e' || bs[2] != 's' || bs[3] != '_' {
+        fail teleport_err(.InvalidArguments, "Invalid $field: expected ses_<id> format.")
+    }
+    let i: u64 = 4u64
+    while i < bs.len {
+        if !is_id_char(bs[i]) {
+            fail teleport_err(.InvalidArguments, "Invalid $field: expected ses_<id> format.")
+        }
+        i += 1u64
+    }
+    value.clone()
+}
+
+pub fn parse_lease_id(value: str, field: str) -> str fails { TeleportError } {
+    let bs: [u8] = value
+    if bs.len < 12u64 || bs.len > 132u64 {
+        fail teleport_err(.InvalidBundle, "Invalid $field: expected tpt_<id> format.")
+    }
+    if bs[0] != 't' || bs[1] != 'p' || bs[2] != 't' || bs[3] != '_' {
+        fail teleport_err(.InvalidBundle, "Invalid $field: expected tpt_<id> format.")
+    }
+    let i: u64 = 4u64
+    while i < bs.len {
+        if !is_id_char(bs[i]) {
+            fail teleport_err(.InvalidBundle, "Invalid $field: expected tpt_<id> format.")
+        }
+        i += 1u64
+    }
+    value.clone()
+}
+
+pub fn parse_commit_sha(value: str, field: str) -> str fails { TeleportError } {
+    let bs: [u8] = value
+    if bs.len != 40u64 {
+        fail teleport_err(.InvalidBundle, "Invalid $field: expected 40-char lowercase hex SHA.")
+    }
+    let i: u64 = 0u64
+    while i < 40u64 {
+        if !is_lower_hex(bs[i]) {
+            fail teleport_err(.InvalidBundle, "Invalid $field: expected 40-char lowercase hex SHA.")
+        }
+        i += 1u64
+    }
+    value.clone()
+}
+
+/// Exact match for `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`
+pub fn is_iso_timestamp(value: str) -> bool {
+    let bs: [u8] = value
+    let n: u64 = bs.len
+    if n < 20u64 { return false }
+    if !is_digit(bs[0]) || !is_digit(bs[1]) || !is_digit(bs[2]) || !is_digit(bs[3]) { return false }
+    if bs[4] != '-' || !is_digit(bs[5]) || !is_digit(bs[6]) { return false }
+    if bs[7] != '-' || !is_digit(bs[8]) || !is_digit(bs[9]) { return false }
+    if bs[10] != 'T' || !is_digit(bs[11]) || !is_digit(bs[12]) { return false }
+    if bs[13] != ':' || !is_digit(bs[14]) || !is_digit(bs[15]) { return false }
+    if bs[16] != ':' || !is_digit(bs[17]) || !is_digit(bs[18]) { return false }
+
+    let pos: u64 = 19u64
+    if pos < n && bs[pos] == '.' {
+        pos += 1u64
+        let frac_start: u64 = pos
+        while pos < n && is_digit(bs[pos]) {
+            pos += 1u64
+        }
+        if pos == frac_start { return false }
+    }
+    if pos >= n { return false }
+    if bs[pos] == 'Z' {
+        return pos + 1u64 == n
+    }
+    if (bs[pos] == '+' || bs[pos] == '-') && pos + 6u64 == n {
+        return is_digit(bs[pos + 1u64])
+            && is_digit(bs[pos + 2u64])
+            && bs[pos + 3u64] == ':'
+            && is_digit(bs[pos + 4u64])
+            && is_digit(bs[pos + 5u64])
+    }
+    false
+}
+
+/// Exact match for `^[A-Za-z0-9+/]*={0,2}$` with non-empty length % 4 == 0, returning decoded byte count.
+pub fn validate_base64_and_decoded_len(bs: [u8]) -> Option<u64> {
+    let n: u64 = bs.len
+    if n == 0u64 || (n % 4u64) != 0u64 { return .None }
+    let pad: u64 = 0u64
+    if bs[n - 1u64] == '=' {
+        pad += 1u64
+        if bs[n - 2u64] == '=' {
+            pad += 1u64
+        }
+    }
+    let body_end: u64 = n - pad
+    let i: u64 = 0u64
+    while i < body_end {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '+'
+            || b == '/'
+        if !ok { return .None }
+        i += 1u64
+    }
+    .Some((n / 4u64) * 3u64 - pad)
+}

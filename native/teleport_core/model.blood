@@ -1,0 +1,140 @@
+namespace teleport_core
+
+@derive(Eq)
+pub struct SessionModelRef {
+    pub id: str,
+    pub provider_id: str,
+    pub variant: Option<str>,
+}
+
+@derive(Eq)
+pub struct LocalModelEntry {
+    pub id: str,
+    pub provider_id: str,
+    pub enabled: bool,
+    pub variants: Vec<str>,
+}
+
+@derive(Copy, Eq)
+pub enum UnavailableReason {
+    NotFound,
+    Ambiguous,
+}
+
+@derive(Eq)
+pub enum LocalModelResolution {
+    Keep,
+    Remap { from: SessionModelRef, model: SessionModelRef },
+    Unavailable { model: SessionModelRef, reason: UnavailableReason },
+}
+
+fn variant_supported(variant: Option<str>, entry: LocalModelEntry) -> bool {
+    let .Some(v) = variant else { return true }
+    if v == "default" { return true }
+    let i: u64 = 0u64
+    while i < entry.variants.len() {
+        if entry.variants[i] == v { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn is_preferred_provider(provider_id: str) -> bool {
+    provider_id == "google" || provider_id == "anthropic" || provider_id == "openai"
+}
+
+pub fn resolve_local_model(
+    session_model: SessionModelRef,
+    catalog: [LocalModelEntry],
+    prior_model: Option<SessionModelRef>,
+) -> LocalModelResolution {
+    if prior_model is .Some(prior) {
+        if prior.id == session_model.id && prior.provider_id != session_model.provider_id {
+            let i: u64 = 0u64
+            while i < catalog.len {
+                if catalog[i].enabled && catalog[i].provider_id == prior.provider_id && catalog[i].id == prior.id {
+                    let cand: Option<str> = match session_model.variant {
+                        .Some(v) => .Some(v.clone())
+                        .None => prior.variant.clone()
+                    }
+                    let kept_var: Option<str> = match cand {
+                        .Some(v) if v.len() > 0u64 && variant_supported(.Some(v.clone()), catalog[i]) => .Some(v)
+                        _ => .None
+                    }
+                    return .Remap {
+                        from: session_model.clone(),
+                        model: SessionModelRef {
+                            id: catalog[i].id.clone(),
+                            provider_id: catalog[i].provider_id.clone(),
+                            variant: kept_var,
+                        },
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+
+    let j: u64 = 0u64
+    while j < catalog.len {
+        if catalog[j].enabled && catalog[j].provider_id == session_model.provider_id && catalog[j].id == session_model.id {
+            if variant_supported(session_model.variant, catalog[j]) {
+                return .Keep
+            }
+            return .Remap {
+                from: session_model.clone(),
+                model: SessionModelRef {
+                    id: catalog[j].id.clone(),
+                    provider_id: catalog[j].provider_id.clone(),
+                    variant: .None,
+                },
+            }
+        }
+        j += 1u64
+    }
+
+    let matches: Vec<u64> = []
+    let k: u64 = 0u64
+    while k < catalog.len {
+        if catalog[k].enabled && catalog[k].id == session_model.id {
+            matches.push(k)
+        }
+        k += 1u64
+    }
+    if matches.len() == 0u64 {
+        return .Unavailable { model: session_model.clone(), reason: .NotFound }
+    }
+
+    let target_idx: Option<u64> = if matches.len() == 1u64 {
+        .Some(matches[0])
+    } else {
+        let pref_idx: Option<u64> = .None
+        let pref_cnt: u64 = 0u64
+        let m: u64 = 0u64
+        while m < matches.len() {
+            if is_preferred_provider(catalog[matches[m]].provider_id) {
+                pref_idx = .Some(matches[m])
+                pref_cnt += 1u64
+            }
+            m += 1u64
+        }
+        if pref_cnt == 1u64 { pref_idx } else { .None }
+    }
+
+    let .Some(ti) = target_idx else {
+        return .Unavailable { model: session_model.clone(), reason: .Ambiguous }
+    }
+
+    let kept_var: Option<str> = match session_model.variant {
+        .Some(v) if v.len() > 0u64 && variant_supported(.Some(v.clone()), catalog[ti]) => .Some(v.clone())
+        _ => .None
+    }
+    .Remap {
+        from: session_model.clone(),
+        model: SessionModelRef {
+            id: catalog[ti].id.clone(),
+            provider_id: catalog[ti].provider_id.clone(),
+            variant: kept_var,
+        },
+    }
+}

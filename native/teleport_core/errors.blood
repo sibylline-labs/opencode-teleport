@@ -1,0 +1,100 @@
+namespace teleport_core
+
+@derive(Copy, Eq, Show)
+pub enum TeleportErrorCode {
+    InvalidArguments,
+    ConfigMissing,
+    InvalidBundle,
+    SecretDetected,
+    BinaryFileRefused,
+    SizeLimitExceeded,
+    UnsafeArchiveEntry,
+    LeaseConflict,
+    LeaseInFlight,
+    LeaseHandedOff,
+    LeaseNotHandedOff,
+    WorkspaceDiverged,
+    GitError,
+    PatchApplyFailed,
+    OpencodeServerError,
+    SessionNotFound,
+    TransportError,
+    AuthOriginMismatch,
+    AuthRequired,
+    AuthFailed,
+    EntitlementRequired,
+    Interrupted,
+    Terminated,
+    CloudRunFailed,
+}
+
+pub fn TeleportErrorCode.exit_code(code: TeleportErrorCode) -> u8 {
+    match code {
+        .InvalidArguments | .ConfigMissing | .AuthRequired => 2u8
+        .InvalidBundle => 3u8
+        .SecretDetected | .BinaryFileRefused | .SizeLimitExceeded | .UnsafeArchiveEntry | .EntitlementRequired => 4u8
+        .LeaseConflict | .LeaseInFlight | .LeaseHandedOff | .LeaseNotHandedOff | .WorkspaceDiverged => 5u8
+        .GitError | .PatchApplyFailed => 6u8
+        .OpencodeServerError | .SessionNotFound => 7u8
+        .TransportError | .AuthOriginMismatch | .AuthFailed | .CloudRunFailed => 8u8
+        .Interrupted => 130u8
+        .Terminated => 143u8
+    }
+}
+
+pub fn TeleportErrorCode.as_str(code: TeleportErrorCode) -> str {
+    match code {
+        .InvalidArguments => "invalid_arguments"
+        .ConfigMissing => "config_missing"
+        .InvalidBundle => "invalid_bundle"
+        .SecretDetected => "secret_detected"
+        .BinaryFileRefused => "binary_file_refused"
+        .SizeLimitExceeded => "size_limit_exceeded"
+        .UnsafeArchiveEntry => "unsafe_archive_entry"
+        .LeaseConflict => "lease_conflict"
+        .LeaseInFlight => "lease_in_flight"
+        .LeaseHandedOff => "lease_handed_off"
+        .LeaseNotHandedOff => "lease_not_handed_off"
+        .WorkspaceDiverged => "workspace_diverged"
+        .GitError => "git_error"
+        .PatchApplyFailed => "patch_apply_failed"
+        .OpencodeServerError => "opencode_server_error"
+        .SessionNotFound => "session_not_found"
+        .TransportError => "transport_error"
+        .AuthOriginMismatch => "auth_origin_mismatch"
+        .AuthRequired => "auth_required"
+        .AuthFailed => "auth_failed"
+        .EntitlementRequired => "entitlement_required"
+        .Interrupted => "interrupted"
+        .Terminated => "terminated"
+        .CloudRunFailed => "cloud_run_failed"
+    }
+}
+
+@derive(Eq, Show)
+pub struct TeleportError {
+    pub code: TeleportErrorCode,
+    pub message: str,
+}
+
+pub fn teleport_err(code: TeleportErrorCode, message: str) -> TeleportError {
+    TeleportError { code: code, message: message.clone() }
+}
+
+@derive(Eq, std.Json)
+pub struct RejectedSecretItem {
+    pub path: str,
+    @std.Json(rename: "ruleId")
+    pub rule_id: str,
+    pub reason: str,
+    @std.Json(omit_empty: true)
+    pub line: Option<u64>,
+}
+
+@derive(Eq, std.Json)
+pub struct RejectedFileItem {
+    pub path: str,
+    pub reason: str,
+    @std.Json(omit_empty: true)
+    pub bytes: Option<u64>,
+}
